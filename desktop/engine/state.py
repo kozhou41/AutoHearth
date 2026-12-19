@@ -575,38 +575,36 @@ def detect_local_battletag(log_root: str) -> str:
 
 
 def load_config() -> dict[str, Any]:
-    raw_exists = CONFIG_PATH.is_file()
-    try:
-        data = json.loads(CONFIG_PATH.read_text(encoding="utf8")) if raw_exists else {}
-        if not isinstance(data, dict):
-            data = {}
-    except Exception:
-        data = {}
-    merged = {**DEFAULT_CONFIG, **data}
-    dirty = False
-    if not str(merged.get("log_root") or "").strip():
-        detected_root = detect_default_log_root()
-        if detected_root:
-            merged["log_root"] = detected_root
-            dirty = True
-    if not str(merged.get("name") or "").strip():
-        detected_tag = detect_local_battletag(str(merged.get("log_root") or ""))
-        if detected_tag:
-            merged["name"] = detected_tag
-            dirty = True
-    if dirty and (
-        not raw_exists
-        or not str(data.get("log_root") or "").strip()
-        or not str(data.get("name") or "").strip()
-    ):
-        save_config(merged)
-    return merged
+    with cfg_mod._UI_CONFIG_LOCK:
+        raw_exists = CONFIG_PATH.is_file()
+        data, parse_failed = cfg_mod._read_ui_config_file(CONFIG_PATH)
+        merged = {**DEFAULT_CONFIG, **data}
+        dirty = False
+        if not str(merged.get("log_root") or "").strip():
+            detected_root = detect_default_log_root()
+            if detected_root:
+                merged["log_root"] = detected_root
+                dirty = True
+        if not str(merged.get("name") or "").strip():
+            detected_tag = detect_local_battletag(str(merged.get("log_root") or ""))
+            if detected_tag:
+                merged["name"] = detected_tag
+                dirty = True
+        if parse_failed:
+            log("WARN", "读取 ui_config.json 失败，已保留原文件不覆盖。")
+            return merged
+        if dirty and (
+            not raw_exists
+            or not str(data.get("log_root") or "").strip()
+            or not str(data.get("name") or "").strip()
+        ):
+            save_config(merged)
+        return merged
 
 
 def save_config(cfg: dict[str, Any]) -> None:
     try:
-        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf8")
+        cfg_mod.atomic_write_ui_config(cfg, CONFIG_PATH)
     except Exception as exc:
         log("WARN", f"配置保存失败：{exc}")
 
@@ -634,7 +632,8 @@ def apply_constants(name: str, log_root: str) -> None:
 
 
 def persist_schedule(start_dt: Optional[datetime], end_dt: Optional[datetime]) -> None:
-    cfg = load_config()
-    cfg["schedule_start"] = start_dt.isoformat(timespec="minutes") if start_dt else None
-    cfg["schedule_end"] = end_dt.isoformat(timespec="minutes") if end_dt else None
-    save_config(cfg)
+    with cfg_mod._UI_CONFIG_LOCK:
+        cfg = load_config()
+        cfg["schedule_start"] = start_dt.isoformat(timespec="minutes") if start_dt else None
+        cfg["schedule_end"] = end_dt.isoformat(timespec="minutes") if end_dt else None
+        save_config(cfg)

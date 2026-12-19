@@ -18,6 +18,8 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -32,7 +34,49 @@ _DEFAULT_CONFIG_PATH = CONFIG_PATH
 _env = os.environ.get
 
 
+_UI_CONFIG_LOCK = threading.RLock()
 _UI_CONFIG_CACHE: tuple[str, int, int, str] | None = None
+
+
+def atomic_write_ui_config(data: dict, config_path: Path | None = None) -> None:
+    """原子持久化 ui_config.json（写临时文件 + os.replace），防止并发读写导致 0 字节清空。"""
+    global _UI_CONFIG_CACHE
+    target = Path(config_path) if config_path is not None else CONFIG_PATH
+    payload = json.dumps(data, ensure_ascii=False, indent=2)
+    with _UI_CONFIG_LOCK:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.parent / f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, target)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+        _UI_CONFIG_CACHE = None
+
+
+def _read_ui_config_file(config_path: Path | None = None) -> tuple[dict, bool]:
+    """读取 ui_config.json，返回 (dict, parse_failed)。
+
+    遇到瞬时半写/竞争时重试一次，避免偶发读到空内容时误判为空配置。
+    """
+    target = Path(config_path) if config_path is not None else CONFIG_PATH
+    if not target.is_file():
+        return {}, False
+    for attempt in range(2):
+        try:
+            raw_text = target.read_text(encoding="utf-8")
+            data = json.loads(raw_text)
+            return (data if isinstance(data, dict) else {}), False
+        except Exception:
+            if attempt == 0:
+                time.sleep(0.02)
+                continue
+            return {}, True
+    return {}, True
 
 
 def _load_ui_config() -> dict:
@@ -47,23 +91,34 @@ def _load_ui_config() -> dict:
         and CONFIG_PATH == _DEFAULT_CONFIG_PATH
     ):
         return {}
-    try:
-        path_key = str(CONFIG_PATH)
-        st = CONFIG_PATH.stat()
-        cache = _UI_CONFIG_CACHE
-        if (
-            cache is not None
-            and cache[0] == path_key
-            and cache[1] == st.st_mtime_ns
-            and cache[2] == st.st_size
-        ):
-            raw_text = cache[3]
-        else:
-            raw_text = CONFIG_PATH.read_text(encoding="utf-8")
-            _UI_CONFIG_CACHE = (path_key, st.st_mtime_ns, st.st_size, raw_text)
-        data = json.loads(raw_text)
-        return data if isinstance(data, dict) else {}
-    except Exception:
+    with _UI_CONFIG_LOCK:
+        for attempt in range(2):
+            try:
+                path_key = str(CONFIG_PATH)
+                st = CONFIG_PATH.stat()
+                cache = _UI_CONFIG_CACHE
+                if (
+                    cache is not None
+                    and cache[0] == path_key
+                    and cache[1] == st.st_mtime_ns
+                    and cache[2] == st.st_size
+                ):
+                    raw_text = cache[3]
+                else:
+                    raw_text = CONFIG_PATH.read_text(encoding="utf-8")
+                    data = json.loads(raw_text)
+                    _UI_CONFIG_CACHE = (path_key, st.st_mtime_ns, st.st_size, raw_text)
+                    return data if isinstance(data, dict) else {}
+                data = json.loads(raw_text)
+                return data if isinstance(data, dict) else {}
+            except FileNotFoundError:
+                return {}
+            except Exception:
+                _UI_CONFIG_CACHE = None
+                if attempt == 0:
+                    time.sleep(0.02)
+                    continue
+                return {}
         return {}
 
 
@@ -583,26 +638,21 @@ def game_window_settings() -> dict:
 
 def save_game_window_settings(patch: dict) -> dict:
     """批量更新 ui_config.json 的 game_window 段并返回归一化后的配置。"""
-    try:
-        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            data = {}
-    except Exception:
-        data = {}
-    section = data.get("game_window")
-    section = dict(section) if isinstance(section, dict) else {}
-    for key, value in (patch or {}).items():
-        if key not in DEFAULT_GAME_WINDOW:
-            raise KeyError(f"未知的炉石窗口配置项：{key}")
-        if key == "opacity":
-            section[key] = max(1, min(255, int(value)))
-        elif key == "stealth_opacity":
-            section[key] = max(1, min(254, int(value)))
-        else:
-            section[key] = bool(value)
-    data["game_window"] = section
-    CONFIG_PATH.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    with _UI_CONFIG_LOCK:
+        data, _ = _read_ui_config_file()
+        section = data.get("game_window")
+        section = dict(section) if isinstance(section, dict) else {}
+        for key, value in (patch or {}).items():
+            if key not in DEFAULT_GAME_WINDOW:
+                raise KeyError(f"未知的炉石窗口配置项：{key}")
+            if key == "opacity":
+                section[key] = max(1, min(255, int(value)))
+            elif key == "stealth_opacity":
+                section[key] = max(1, min(254, int(value)))
+            else:
+                section[key] = bool(value)
+        data["game_window"] = section
+        atomic_write_ui_config(data)
     return game_window_settings()
 
 
@@ -643,21 +693,16 @@ def hearthpilot_settings() -> dict:
 
 def save_hearthpilot_settings(patch: dict) -> dict:
     """更新 ui_config.json 的 hearthpilot 段（切换模型权重/设备/目录即刻生效）。"""
-    try:
-        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            data = {}
-    except Exception:
-        data = {}
-    section = data.get("hearthpilot")
-    section = dict(section) if isinstance(section, dict) else {}
-    for key, value in (patch or {}).items():
-        if key not in DEFAULT_HEARTHPILOT:
-            raise KeyError(f"未知的 HearthPilot 配置项：{key}")
-        section[key] = value
-    data["hearthpilot"] = section
-    CONFIG_PATH.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    with _UI_CONFIG_LOCK:
+        data, _ = _read_ui_config_file()
+        section = data.get("hearthpilot")
+        section = dict(section) if isinstance(section, dict) else {}
+        for key, value in (patch or {}).items():
+            if key not in DEFAULT_HEARTHPILOT:
+                raise KeyError(f"未知的 HearthPilot 配置项：{key}")
+            section[key] = value
+        data["hearthpilot"] = section
+        atomic_write_ui_config(data)
     return hearthpilot_settings()
 
 
@@ -751,11 +796,10 @@ def save_theme_mode_setting(mode: str) -> str:
     norm = str(mode or "").strip().lower()
     if norm not in ("light", "dark", "system"):
         raise ValueError(f"未知主题模式：{mode}")
-    data = _load_ui_config()
-    data["theme_mode"] = norm
-    CONFIG_PATH.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    with _UI_CONFIG_LOCK:
+        data = _load_ui_config()
+        data["theme_mode"] = norm
+        atomic_write_ui_config(data)
     return norm
 
 
@@ -766,10 +810,10 @@ def save_strategy_setting(key: str) -> str:
     """
     if key not in strategy_choices():
         raise KeyError(f"未知策略：{key}")
-    data = _load_ui_config()
-    data["strategy"] = key
-    CONFIG_PATH.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    with _UI_CONFIG_LOCK:
+        data = _load_ui_config()
+        data["strategy"] = key
+        atomic_write_ui_config(data)
     return key
 
 
@@ -789,10 +833,10 @@ def save_max_search_setting(value) -> int:
     except (TypeError, ValueError):
         raise ValueError("max_search 必须是整数")
     depth = min(100000, max(1, depth))
-    data = _load_ui_config()
-    data["max_search"] = depth
-    CONFIG_PATH.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    with _UI_CONFIG_LOCK:
+        data = _load_ui_config()
+        data["max_search"] = depth
+        atomic_write_ui_config(data)
     return depth
 
 
@@ -807,10 +851,10 @@ def joint_setting() -> bool:
 def save_joint_setting(enabled) -> bool:
     """保存联合模式开关。"""
     value = bool(enabled)
-    data = _load_ui_config()
-    data["joint"] = value
-    CONFIG_PATH.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    with _UI_CONFIG_LOCK:
+        data = _load_ui_config()
+        data["joint"] = value
+        atomic_write_ui_config(data)
     return value
 
 
@@ -892,43 +936,43 @@ def save_box_fallback_setting(enabled=None, strategy=None, fail_streak=None,
     只写调用方显式给出的字段（None = 沿用当前值）。未知/盒子策略抛 KeyError，
     数字非法抛 ValueError（与 save_max_search_setting 的约定一致）。
     """
-    data = _load_ui_config()
-    current = normalize_box_fallback(data.get("box_fallback"))
-    changes = {
-        "enabled": enabled,
-        "strategy": strategy,
-        "fail_streak": fail_streak,
-        "stall_seconds": stall_seconds,
-        "mulligan_fail_streak": mulligan_fail_streak,
-    }
-    for key, value in changes.items():
-        if value is not None:
-            current[key] = value
+    with _UI_CONFIG_LOCK:
+        data = _load_ui_config()
+        current = normalize_box_fallback(data.get("box_fallback"))
+        changes = {
+            "enabled": enabled,
+            "strategy": strategy,
+            "fail_streak": fail_streak,
+            "stall_seconds": stall_seconds,
+            "mulligan_fail_streak": mulligan_fail_streak,
+        }
+        for key, value in changes.items():
+            if value is not None:
+                current[key] = value
 
-    # 显式校验：网页/CLI 传了未知策略要报错，而不是悄悄回退。
-    key = str(current.get("strategy") or "").strip()
-    if key not in strategy_choices() or key == STRATEGY_BOX:
-        raise KeyError(f"未知策略：{key}")
+        # 显式校验：网页/CLI 传了未知策略要报错，而不是悄悄回退。
+        key = str(current.get("strategy") or "").strip()
+        if key not in strategy_choices() or key == STRATEGY_BOX:
+            raise KeyError(f"未知策略：{key}")
 
-    # 数值字段非法时明确报错（不夹取）：避免用户以为保存成功但实际被改。
-    for name, caster, low, high in (
-            ("fail_streak", int, 1, 50),
-            ("stall_seconds", float, 1.0, 120.0),
-            ("mulligan_fail_streak", int, 1, 10)):
-        value = current.get(name)
-        try:
-            number = caster(value)
-        except (TypeError, ValueError):
-            raise ValueError(f"{name} 必须是数字")
-        if number != number or number < low or number > high:
-            raise ValueError(f"{name} 必须在 {low}..{high} 之间")
-        current[name] = number
+        # 数值字段非法时明确报错（不夹取）：避免用户以为保存成功但实际被改。
+        for name, caster, low, high in (
+                ("fail_streak", int, 1, 50),
+                ("stall_seconds", float, 1.0, 120.0),
+                ("mulligan_fail_streak", int, 1, 10)):
+            value = current.get(name)
+            try:
+                number = caster(value)
+            except (TypeError, ValueError):
+                raise ValueError(f"{name} 必须是数字")
+            if number != number or number < low or number > high:
+                raise ValueError(f"{name} 必须在 {low}..{high} 之间")
+            current[name] = number
 
-    current = normalize_box_fallback(current)
-    data["box_fallback"] = current
-    CONFIG_PATH.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    return current
+        current = normalize_box_fallback(current)
+        data["box_fallback"] = current
+        atomic_write_ui_config(data)
+        return current
 
 
 # ---------------------------------------------------------------- 后台自动进化与教练配置
@@ -1014,42 +1058,42 @@ def save_auto_evolution_setting(
     deck_teachers=None,
 ) -> dict:
     """保存后台自动进化配置（只写显式给出的字段，非法值抛 ValueError）。"""
-    data = _load_ui_config()
-    current = normalize_auto_evolution(data.get("auto_evolution"))
-    if enabled is not None:
-        current["enabled"] = _box_fallback_bool(enabled, current["enabled"])
-    for name, val, caster, low, high in (
-        ("poll_interval_seconds", poll_interval_seconds, float, 10.0, 3600.0),
-        ("cooldown_seconds", cooldown_seconds, float, 0.0, 3600.0),
-        ("min_new_games", min_new_games, int, 1, 20),
-    ):
-        if val is None:
-            continue
-        try:
-            num = caster(val)
-        except (TypeError, ValueError):
-            raise ValueError(f"{name} 必须是数字")
-        if num != num or num < low or num > high:
-            raise ValueError(f"{name} 必须在 {low}..{high} 之间")
-        current[name] = num
-    if deck_teachers is not None:
-        if not isinstance(deck_teachers, dict):
-            raise ValueError("deck_teachers 必须是字典")
-        merged = dict(current.get("deck_teachers") or {})
-        for k, v in deck_teachers.items():
-            key = str(k or "").strip()
-            val = str(v or "").strip().lower()
-            if not key:
+    with _UI_CONFIG_LOCK:
+        data = _load_ui_config()
+        current = normalize_auto_evolution(data.get("auto_evolution"))
+        if enabled is not None:
+            current["enabled"] = _box_fallback_bool(enabled, current["enabled"])
+        for name, val, caster, low, high in (
+            ("poll_interval_seconds", poll_interval_seconds, float, 10.0, 3600.0),
+            ("cooldown_seconds", cooldown_seconds, float, 0.0, 3600.0),
+            ("min_new_games", min_new_games, int, 1, 20),
+        ):
+            if val is None:
                 continue
-            if val not in AUTO_EVOLUTION_TEACHERS:
-                raise ValueError(f"未知教练类型 {val!r}，仅支持 {AUTO_EVOLUTION_TEACHERS}")
-            merged[key] = val
-        current["deck_teachers"] = merged
-    current = normalize_auto_evolution(current)
-    data["auto_evolution"] = current
-    CONFIG_PATH.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    return current
+            try:
+                num = caster(val)
+            except (TypeError, ValueError):
+                raise ValueError(f"{name} 必须是数字")
+            if num != num or num < low or num > high:
+                raise ValueError(f"{name} 必须在 {low}..{high} 之间")
+            current[name] = num
+        if deck_teachers is not None:
+            if not isinstance(deck_teachers, dict):
+                raise ValueError("deck_teachers 必须是字典")
+            merged = dict(current.get("deck_teachers") or {})
+            for k, v in deck_teachers.items():
+                key = str(k or "").strip()
+                val = str(v or "").strip().lower()
+                if not key:
+                    continue
+                if val not in AUTO_EVOLUTION_TEACHERS:
+                    raise ValueError(f"未知教练类型 {val!r}，仅支持 {AUTO_EVOLUTION_TEACHERS}")
+                merged[key] = val
+            current["deck_teachers"] = merged
+        current = normalize_auto_evolution(current)
+        data["auto_evolution"] = current
+        atomic_write_ui_config(data)
+        return current
 
 
 # ---------------------------------------------------------------- 巴克牧神经网络决策与训练
@@ -1110,29 +1154,29 @@ def save_bakemu_nn_setting(
     data_dir=None,
 ) -> dict:
     """保存巴克牧神经网络配置到 ui_config.json。"""
-    data = _load_ui_config()
-    current = normalize_bakemu_nn(data.get("bakemu_nn"))
-    if enabled is not None:
-        current["enabled"] = _box_fallback_bool(enabled, current["enabled"])
-    if collect_data is not None:
-        current["collect_data"] = _box_fallback_bool(collect_data, current["collect_data"])
-    if auto_train is not None:
-        current["auto_train"] = _box_fallback_bool(auto_train, current["auto_train"])
-    if train_every_n_games is not None:
-        current["train_every_n_games"] = _box_fallback_int(
-            train_every_n_games, current["train_every_n_games"], 1, 100)
-    if min_confidence is not None:
-        current["min_confidence"] = _box_fallback_float(
-            min_confidence, current["min_confidence"], 0.0, 1.0)
-    if model_path is not None and str(model_path).strip():
-        current["model_path"] = str(model_path).strip()
-    if data_dir is not None and str(data_dir).strip():
-        current["data_dir"] = str(data_dir).strip()
-    current = normalize_bakemu_nn(current)
-    data["bakemu_nn"] = current
-    CONFIG_PATH.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    return current
+    with _UI_CONFIG_LOCK:
+        data = _load_ui_config()
+        current = normalize_bakemu_nn(data.get("bakemu_nn"))
+        if enabled is not None:
+            current["enabled"] = _box_fallback_bool(enabled, current["enabled"])
+        if collect_data is not None:
+            current["collect_data"] = _box_fallback_bool(collect_data, current["collect_data"])
+        if auto_train is not None:
+            current["auto_train"] = _box_fallback_bool(auto_train, current["auto_train"])
+        if train_every_n_games is not None:
+            current["train_every_n_games"] = _box_fallback_int(
+                train_every_n_games, current["train_every_n_games"], 1, 100)
+        if min_confidence is not None:
+            current["min_confidence"] = _box_fallback_float(
+                min_confidence, current["min_confidence"], 0.0, 1.0)
+        if model_path is not None and str(model_path).strip():
+            current["model_path"] = str(model_path).strip()
+        if data_dir is not None and str(data_dir).strip():
+            current["data_dir"] = str(data_dir).strip()
+        current = normalize_bakemu_nn(current)
+        data["bakemu_nn"] = current
+        atomic_write_ui_config(data)
+        return current
 
 
 # ---------------------------------------------------------------- 盒子非 OCR 模式
@@ -1199,42 +1243,42 @@ def save_box_dom_setting(enabled=None, port=None, stable_interval_seconds=None,
     只写调用方显式给出的字段（None = 沿用当前值）；数值非法抛 ValueError
     （与 save_box_fallback_setting / save_max_search_setting 的约定一致）。
     """
-    data = _load_ui_config()
-    current = normalize_box_dom(data.get("box_dom"))
-    changes = {
-        "enabled": enabled,
-        "port": port,
-        "stable_interval_seconds": stable_interval_seconds,
-        "read_timeout_seconds": read_timeout_seconds,
-        "auto_start": auto_start,
-        "restart_if_running": restart_if_running,
-        "exe_path": exe_path,
-        "dom_only": dom_only,
-        "ocr_fallback": ocr_fallback,
-    }
-    for key, value in changes.items():
-        if value is not None:
-            current[key] = value
+    with _UI_CONFIG_LOCK:
+        data = _load_ui_config()
+        current = normalize_box_dom(data.get("box_dom"))
+        changes = {
+            "enabled": enabled,
+            "port": port,
+            "stable_interval_seconds": stable_interval_seconds,
+            "read_timeout_seconds": read_timeout_seconds,
+            "auto_start": auto_start,
+            "restart_if_running": restart_if_running,
+            "exe_path": exe_path,
+            "dom_only": dom_only,
+            "ocr_fallback": ocr_fallback,
+        }
+        for key, value in changes.items():
+            if value is not None:
+                current[key] = value
 
-    # 显式校验：非法值明确报错（不夹取），避免用户以为保存成功但实际被改。
-    for name, caster, low, high in (
-            ("port", int, 1, 65535),
-            ("stable_interval_seconds", float, 0.0, 2.0),
-            ("read_timeout_seconds", float, 0.2, 10.0)):
-        value = current.get(name)
-        try:
-            number = caster(value)
-        except (TypeError, ValueError):
-            raise ValueError(f"{name} 必须是数字")
-        if number != number or number < low or number > high:
-            raise ValueError(f"{name} 必须在 {low}..{high} 之间")
-        current[name] = number
+        # 显式校验：非法值明确报错（不夹取），避免用户以为保存成功但实际被改。
+        for name, caster, low, high in (
+                ("port", int, 1, 65535),
+                ("stable_interval_seconds", float, 0.0, 2.0),
+                ("read_timeout_seconds", float, 0.2, 10.0)):
+            value = current.get(name)
+            try:
+                number = caster(value)
+            except (TypeError, ValueError):
+                raise ValueError(f"{name} 必须是数字")
+            if number != number or number < low or number > high:
+                raise ValueError(f"{name} 必须在 {low}..{high} 之间")
+            current[name] = number
 
-    current = normalize_box_dom(current)
-    data["box_dom"] = current
-    CONFIG_PATH.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    return current
+        current = normalize_box_dom(current)
+        data["box_dom"] = current
+        atomic_write_ui_config(data)
+        return current
 
 
 def search_time_limit_setting() -> float:
@@ -1320,19 +1364,13 @@ def save_overlay_setting(key: str, value) -> dict:
     """
     if key not in DEFAULT_OVERLAY:
         raise KeyError(f"未知的浮窗配置项：{key}")
-    try:
-        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            data = {}
-    except Exception:
-        data = {}
-    section = data.get("overlay")
-    section = dict(section) if isinstance(section, dict) else {}
-    section[key] = bool(value)
-    data["overlay"] = section
-    CONFIG_PATH.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    with _UI_CONFIG_LOCK:
+        data, _ = _read_ui_config_file()
+        section = data.get("overlay")
+        section = dict(section) if isinstance(section, dict) else {}
+        section[key] = bool(value)
+        data["overlay"] = section
+        atomic_write_ui_config(data)
     return {**DEFAULT_OVERLAY, **section}
 
 
@@ -1403,38 +1441,32 @@ def save_feedback_setting(key: str, value) -> dict:
     """把 feedback 段里的某一项写进 ui_config.json（只改这一段）。"""
     if key not in DEFAULT_FEEDBACK:
         raise KeyError(f"未知的反馈配置项：{key}")
-    try:
-        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            data = {}
-    except Exception:
-        data = {}
-    section = data.get("feedback")
-    section = dict(section) if isinstance(section, dict) else {}
-    if key in _FEEDBACK_BOOL_KEYS:
-        section[key] = bool(value)
-    elif key in _FEEDBACK_INT_KEYS:
-        try:
-            number = int(value)
-        except (TypeError, ValueError):
-            raise ValueError(f"{key} 必须是整数")
-        if number < 1:
-            raise ValueError(f"{key} 必须 ≥ 1")
-        section[key] = number
-    elif key in _FEEDBACK_STR_KEYS:
-        section[key] = str(value or "").strip()
-    else:
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            raise ValueError(f"{key} 必须是数字")
-        if number < 0:
-            raise ValueError(f"{key} 必须 ≥ 0")
-        section[key] = number
-    data["feedback"] = section
-    CONFIG_PATH.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    with _UI_CONFIG_LOCK:
+        data, _ = _read_ui_config_file()
+        section = data.get("feedback")
+        section = dict(section) if isinstance(section, dict) else {}
+        if key in _FEEDBACK_BOOL_KEYS:
+            section[key] = bool(value)
+        elif key in _FEEDBACK_INT_KEYS:
+            try:
+                number = int(value)
+            except (TypeError, ValueError):
+                raise ValueError(f"{key} 必须是整数")
+            if number < 1:
+                raise ValueError(f"{key} 必须 ≥ 1")
+            section[key] = number
+        elif key in _FEEDBACK_STR_KEYS:
+            section[key] = str(value or "").strip()
+        else:
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                raise ValueError(f"{key} 必须是数字")
+            if number < 0:
+                raise ValueError(f"{key} 必须 ≥ 0")
+            section[key] = number
+        data["feedback"] = section
+        atomic_write_ui_config(data)
     return {**DEFAULT_FEEDBACK, **section}
 
 
@@ -1497,39 +1529,33 @@ def save_battle_entry_setting(key: str, value) -> dict:
     """
     if key not in DEFAULT_BATTLE_ENTRY:
         raise KeyError(f"未知的 battle_entry 配置项：{key}")
-    try:
-        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            data = {}
-    except Exception:
-        data = {}
-    section = data.get("battle_entry")
-    section = dict(section) if isinstance(section, dict) else {}
-    if key == "deck_index":
-        if value is None or str(value).strip() == "":
-            section[key] = None
+    with _UI_CONFIG_LOCK:
+        data, _ = _read_ui_config_file()
+        section = data.get("battle_entry")
+        section = dict(section) if isinstance(section, dict) else {}
+        if key == "deck_index":
+            if value is None or str(value).strip() == "":
+                section[key] = None
+            else:
+                try:
+                    index = int(value)
+                except (TypeError, ValueError):
+                    raise ValueError("卡组序号必须是 1-9 的整数（或留空表示不自动选）")
+                if not 1 <= index <= 9:
+                    raise ValueError("卡组序号必须是 1-9（选择套牌界面当前页只有 9 格）")
+                section[key] = index
+        elif key in _FEEDBACK_STR_KEYS:
+            section[key] = str(value or "").strip()
         else:
             try:
-                index = int(value)
+                number = float(value)
             except (TypeError, ValueError):
-                raise ValueError("卡组序号必须是 1-9 的整数（或留空表示不自动选）")
-            if not 1 <= index <= 9:
-                raise ValueError("卡组序号必须是 1-9（选择套牌界面当前页只有 9 格）")
-            section[key] = index
-    elif key in _FEEDBACK_STR_KEYS:
-        section[key] = str(value or "").strip()
-    else:
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            raise ValueError(f"{key} 必须是数字")
-        if number <= 0:
-            raise ValueError(f"{key} 必须大于 0")
-        section[key] = number
-    data["battle_entry"] = section
-    CONFIG_PATH.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+                raise ValueError(f"{key} 必须是数字")
+            if number <= 0:
+                raise ValueError(f"{key} 必须大于 0")
+            section[key] = number
+        data["battle_entry"] = section
+        atomic_write_ui_config(data)
     return {**DEFAULT_BATTLE_ENTRY, **section}
 
 

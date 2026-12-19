@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+import json
+import sys
+import threading
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+for cand in (
+    ROOT / "desktop",
+    ROOT / "packages" / "hshelm-protocol" / "src",
+    ROOT / "packages" / "hshelm-operator" / "src",
+    ROOT / "packages" / "hshelm-strategies" / "src",
+    ROOT / "packages" / "hshelm-sim-pilot" / "src",
+):
+    s = str(cand)
+    if cand.is_dir() and s not in sys.path:
+        sys.path.insert(0, s)
+
+from engine import settings, state  # noqa: E402
+from hshelm_operator.perception import config as cfg_mod  # noqa: E402
+
+
+def test_load_config_never_overwrites_unreadable_existing_file(tmp_path, monkeypatch):
+    cfg_path = tmp_path / "ui_config.json"
+    broken_payload = '{"theme_mode": "dark", "strategy": '
+    cfg_path.write_text(broken_payload, encoding="utf-8")
+
+    monkeypatch.setattr(cfg_mod, "CONFIG_PATH", cfg_path)
+    monkeypatch.setattr(state, "CONFIG_PATH", cfg_path)
+    monkeypatch.setattr(cfg_mod, "_UI_CONFIG_CACHE", None)
+
+    loaded = state.load_config()
+    assert isinstance(loaded, dict)
+    # Must NOT clobber the existing file with DEFAULT_CONFIG when parsing failed.
+    assert cfg_path.read_text(encoding="utf-8") == broken_payload
+
+
+def test_concurrent_theme_and_settings_saves_preserve_all_keys(tmp_path, monkeypatch):
+    cfg_path = tmp_path / "ui_config.json"
+    initial = {
+        "name": "Tester#1234",
+        "log_root": str(tmp_path),
+        "strategy": "hearthpilot:打脸法",
+        "theme_mode": "light",
+        "hearthpilot": {"checkpoint": "runs/demo/final.pt"},
+        "human_like": {
+            "enabled": True,
+            "preset": "balanced",
+            "post_delay_min": 0.45,
+            "post_delay_max": 1.25,
+        },
+        "delays": {"post_action_delay_seconds": 0.5},
+    }
+    cfg_path.write_text(json.dumps(initial, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    monkeypatch.setattr(cfg_mod, "CONFIG_PATH", cfg_path)
+    monkeypatch.setattr(state, "CONFIG_PATH", cfg_path)
+    monkeypatch.setattr(cfg_mod, "_UI_CONFIG_CACHE", None)
+
+    errors: list[BaseException] = []
+    barrier = threading.Barrier(4)
+
+    def worker_theme() -> None:
+        try:
+            barrier.wait()
+            for idx in range(25):
+                mode = "dark" if idx % 2 == 0 else "light"
+                res = settings.api_save_theme({"theme_mode": mode})
+                assert res["ok"] is True
+        except BaseException as exc:
+            errors.append(exc)
+
+    def worker_concede() -> None:
+        try:
+            barrier.wait()
+            for idx in range(25):
+                res = settings.api_save_concede({"enabled": False, "threshold": 10 + (idx % 5), "rounds": 3})
+                assert res["ok"] is True
+        except BaseException as exc:
+            errors.append(exc)
+
+    def worker_delays() -> None:
+        try:
+            barrier.wait()
+            for idx in range(25):
+                res = settings.api_save_delays({"post_action_delay_seconds": 0.5 + (idx % 3) * 0.1})
+                assert res["ok"] is True
+        except BaseException as exc:
+            errors.append(exc)
+
+    def worker_reader() -> None:
+        try:
+            barrier.wait()
+            for _ in range(40):
+                snap = state.load_config()
+                assert snap.get("strategy") == "hearthpilot:打脸法"
+                assert snap.get("hearthpilot", {}).get("checkpoint") == "runs/demo/final.pt"
+                assert snap.get("theme_mode") in ("light", "dark")
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=worker_theme),
+        threading.Thread(target=worker_concede),
+        threading.Thread(target=worker_delays),
+        threading.Thread(target=worker_reader),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors, f"Concurrent config errors: {errors!r}"
+    final_data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert final_data["name"] == "Tester#1234"
+    assert final_data["strategy"] == "hearthpilot:打脸法"
+    assert final_data["hearthpilot"]["checkpoint"] == "runs/demo/final.pt"
+    assert final_data["theme_mode"] in ("light", "dark")
+    assert "delays" in final_data and "post_action_delay_seconds" in final_data["delays"]
+    assert final_data["human_like"]["post_delay_min"] == 0.45

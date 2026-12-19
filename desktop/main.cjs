@@ -199,26 +199,48 @@ function readSavedThemeMode(projectRoot) {
   return 'dark';
 }
 
+function writeJsonAtomicSync(filePath, data) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${Date.now()}.tmp`);
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+    fs.renameSync(tmpPath, filePath);
+  } finally {
+    if (fs.existsSync(tmpPath)) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 function persistThemeModeDisk(mode, projectRoot) {
   const norm = ['light', 'dark', 'system'].includes(mode) ? mode : 'dark';
   try {
-    fs.mkdirSync(path.dirname(getUiPreferencesPath()), { recursive: true });
-    const prev = readJsonSafe(getUiPreferencesPath()) || {};
-    fs.writeFileSync(
-      getUiPreferencesPath(),
-      JSON.stringify({ ...prev, themeMode: norm }, null, 2),
-      'utf8'
-    );
+    const prefsPath = getUiPreferencesPath();
+    const prev = readJsonSafe(prefsPath) || {};
+    writeJsonAtomicSync(prefsPath, { ...prev, themeMode: norm });
   } catch {
     // ignore
   }
-  if (projectRoot) {
+  // When the Python RPC engine is running, POST /api/theme is the sole writer for ui_config.json
+  // to avoid cross-process read/write races. Only touch ui_config.json offline before engine boot.
+  if (projectRoot && !rpcBridge.isRunning()) {
     const uiCfgPath = path.join(projectRoot, 'ui_config.json');
     try {
-      const existing = readJsonSafe(uiCfgPath) || {};
-      if (existing.theme_mode !== norm) {
-        existing.theme_mode = norm;
-        fs.writeFileSync(uiCfgPath, JSON.stringify(existing, null, 2), 'utf8');
+      const exists = fs.existsSync(uiCfgPath);
+      const existing = readJsonSafe(uiCfgPath);
+      if (exists && (!existing || typeof existing !== 'object')) {
+        // Refuse to clobber an unreadable/mid-write ui_config.json with an empty object.
+      } else {
+        const next = existing && typeof existing === 'object' ? { ...existing } : {};
+        if (next.theme_mode !== norm) {
+          next.theme_mode = norm;
+          writeJsonAtomicSync(uiCfgPath, next);
+        }
       }
     } catch {
       // ignore

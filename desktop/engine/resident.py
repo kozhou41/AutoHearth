@@ -1263,8 +1263,10 @@ def api_resident(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     elif start_intent or turning_on:
         set_arm_pending(False)
 
-    cfg["resident"] = dict(updated)
-    state.save_config(cfg)
+    with cfg_mod._UI_CONFIG_LOCK:
+        fresh_cfg = state.load_config()
+        fresh_cfg["resident"] = dict(updated)
+        state.save_config(fresh_cfg)
 
     if updated["enabled"]:
         if turning_on or explicit_on or start_intent:

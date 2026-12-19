@@ -77,27 +77,28 @@ def api_save_delays(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     with state.CTRL.lock:
         if state.CTRL.automation_thread is not None and not hot:
             return {"ok": False, "error": "自动化运行中，请先停止后再修改延时配置。"}
-        cfg = state.load_config()
-        delays = {
-            k: v
-            for k, v in (cfg.get("delays") or {}).items()
-            if k not in cfg_mod._DEPRECATED_DELAY_KEYS
-        }
-        changes: dict[str, float] = {}
-        for key in cfg_mod._USER_DELAY_KEYS:
-            if key not in body:
-                continue
-            try:
-                value = float(body[key])
-            except (TypeError, ValueError):
-                return {"ok": False, "error": f"{key} 必须为数字。"}
-            lo, hi = _DELAY_BOUNDS[key]
-            if not (lo <= value <= hi):
-                return {"ok": False, "error": f"{key} 必须介于 {lo}–{hi}。"}
-            delays[key] = value
-            changes[key] = value
-        cfg["delays"] = delays
-        state.save_config(cfg)
+        with cfg_mod._UI_CONFIG_LOCK:
+            cfg = state.load_config()
+            delays = {
+                k: v
+                for k, v in (cfg.get("delays") or {}).items()
+                if k not in cfg_mod._DEPRECATED_DELAY_KEYS
+            }
+            changes: dict[str, float] = {}
+            for key in cfg_mod._USER_DELAY_KEYS:
+                if key not in body:
+                    continue
+                try:
+                    value = float(body[key])
+                except (TypeError, ValueError):
+                    return {"ok": False, "error": f"{key} 必须为数字。"}
+                lo, hi = _DELAY_BOUNDS[key]
+                if not (lo <= value <= hi):
+                    return {"ok": False, "error": f"{key} 必须介于 {lo}–{hi}。"}
+                delays[key] = value
+                changes[key] = value
+            cfg["delays"] = delays
+            state.save_config(cfg)
         running = state.CTRL.automation_thread is not None
     live_applied = _apply_delays_live(changes) if (hot and running) else {}
     effects = {k: live_applied.get(k, _delay_effect_scope(k)) for k in changes}
@@ -131,10 +132,11 @@ def api_save_config(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     with state.CTRL.lock:
         if state.CTRL.automation_thread is not None and not state.hot_requested(body):
             return {"ok": False, "error": "自动化运行中，请先停止后再修改配置。"}
-        cfg = state.load_config()
-        cfg["name"] = name
-        cfg["log_root"] = log_root
-        state.save_config(cfg)
+        with cfg_mod._UI_CONFIG_LOCK:
+            cfg = state.load_config()
+            cfg["name"] = name
+            cfg["log_root"] = log_root
+            state.save_config(cfg)
         state.apply_constants(name, log_root)
     state.log("SYS", f"配置已保存：用户 {name or '（未填写）'}，日志目录 {log_root or '（未填写）'}")
     return {"ok": True, "message": "配置已保存", "warnings": warnings}
@@ -175,23 +177,24 @@ def api_save_concede(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     with state.CTRL.lock:
         if state.CTRL.automation_thread is not None and not state.hot_requested(body):
             return {"ok": False, "error": "自动化运行中，请先停止后再修改自动投降配置。"}
-        cfg = state.load_config()
-        ac = dict(cfg.get("auto_concede") or cfg_mod.DEFAULT_AUTO_CONCEDE)
-        ac["enabled"] = bool(body.get("enabled", ac.get("enabled", cfg_mod.DEFAULT_AUTO_CONCEDE["enabled"])))
-        try:
-            threshold = float(body.get("threshold", ac.get("threshold", cfg_mod.DEFAULT_AUTO_CONCEDE["threshold"])))
-        except (TypeError, ValueError):
-            return {"ok": False, "error": "阈值必须为数字（0-100）。"}
-        threshold = max(0.0, min(100.0, threshold))
-        try:
-            rounds = int(body.get("rounds", ac.get("rounds", cfg_mod.DEFAULT_AUTO_CONCEDE["rounds"])))
-        except (TypeError, ValueError):
-            return {"ok": False, "error": "连续回合数必须为整数（1-50）。"}
-        rounds = max(1, min(50, rounds))
-        ac["threshold"] = threshold
-        ac["rounds"] = rounds
-        cfg["auto_concede"] = ac
-        state.save_config(cfg)
+        with cfg_mod._UI_CONFIG_LOCK:
+            cfg = state.load_config()
+            ac = dict(cfg.get("auto_concede") or cfg_mod.DEFAULT_AUTO_CONCEDE)
+            ac["enabled"] = bool(body.get("enabled", ac.get("enabled", cfg_mod.DEFAULT_AUTO_CONCEDE["enabled"])))
+            try:
+                threshold = float(body.get("threshold", ac.get("threshold", cfg_mod.DEFAULT_AUTO_CONCEDE["threshold"])))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "阈值必须为数字（0-100）。"}
+            threshold = max(0.0, min(100.0, threshold))
+            try:
+                rounds = int(body.get("rounds", ac.get("rounds", cfg_mod.DEFAULT_AUTO_CONCEDE["rounds"])))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "连续回合数必须为整数（1-50）。"}
+            rounds = max(1, min(50, rounds))
+            ac["threshold"] = threshold
+            ac["rounds"] = rounds
+            cfg["auto_concede"] = ac
+            state.save_config(cfg)
     state.log("SYS", f"自动投降配置已保存：{'开启' if ac['enabled'] else '关闭'}，阈值 {threshold:.0f}%，连续 {rounds} 回合。")
     return {
         "ok": True,
@@ -251,9 +254,10 @@ def api_save_surrender_rules(body: Optional[dict[str, Any]] = None) -> dict[str,
             "corrected": corrected,
         }
 
-    cfg = state.load_config()
-    cfg["auto_surrender"] = normalized["config"]
-    state.save_config(cfg)
+    with cfg_mod._UI_CONFIG_LOCK:
+        cfg = state.load_config()
+        cfg["auto_surrender"] = normalized["config"]
+        state.save_config(cfg)
 
     enabled = bool(normalized["config"].get("enabled"))
     state.log("SYS", f"卡组识别投降已保存：{'开启' if enabled else '关闭'}，{len(decks)} 套卡组。")
@@ -307,24 +311,25 @@ def api_save_rank_stop(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     with state.CTRL.lock:
         if state.CTRL.automation_thread is not None and not state.hot_requested(body):
             return {"ok": False, "error": "自动化运行中，请先停止后再修改段位目标。"}
-        cfg = state.load_config()
-        rank = current_rank_stop()
-        rank["enabled"] = bool(body.get("enabled", rank["enabled"]))
-        action = str(body.get("action") or rank["action"]).strip()
-        if action not in cfg_mod.RANK_STOP_ACTIONS:
-            return {"ok": False, "error": "处理方式只能选「达到后停止」或「控分（不超过该名次）」。"}
-        rank["action"] = action
-        mode = str(body.get("mode") or rank["mode"]).strip()
-        if mode not in ("legend", "legend_number"):
-            return {"ok": False, "error": "停止方式只能选「上传说」或「上到传说某个名次」。"}
-        rank["mode"] = mode
-        try:
-            number = int(body.get("legend_number", rank["legend_number"]))
-        except (TypeError, ValueError):
-            return {"ok": False, "error": "传说名次必须为整数（1-100000）。"}
-        rank["legend_number"] = max(1, min(100000, number))
-        cfg["rank_stop"] = rank
-        state.save_config(cfg)
+        with cfg_mod._UI_CONFIG_LOCK:
+            cfg = state.load_config()
+            rank = current_rank_stop()
+            rank["enabled"] = bool(body.get("enabled", rank["enabled"]))
+            action = str(body.get("action") or rank["action"]).strip()
+            if action not in cfg_mod.RANK_STOP_ACTIONS:
+                return {"ok": False, "error": "处理方式只能选「达到后停止」或「控分（不超过该名次）」。"}
+            rank["action"] = action
+            mode = str(body.get("mode") or rank["mode"]).strip()
+            if mode not in ("legend", "legend_number"):
+                return {"ok": False, "error": "停止方式只能选「上传说」或「上到传说某个名次」。"}
+            rank["mode"] = mode
+            try:
+                number = int(body.get("legend_number", rank["legend_number"]))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "传说名次必须为整数（1-100000）。"}
+            rank["legend_number"] = max(1, min(100000, number))
+            cfg["rank_stop"] = rank
+            state.save_config(cfg)
     if not rank["enabled"]:
         detail = "已关闭"
     elif rank["action"] == "keep":
@@ -380,65 +385,66 @@ def api_save_human_like(body: Optional[dict[str, Any]] = None) -> dict[str, Any]
     with state.CTRL.lock:
         if state.CTRL.automation_thread is not None and not state.hot_requested(body):
             return {"ok": False, "error": "自动化运行中，请先停止后再修改活人感配置。"}
-        cfg = state.load_config()
-        hl = current_human_like()
-        hl["enabled"] = bool(body.get("enabled", hl["enabled"]))
-        hl["hand_hover_enabled"] = bool(body.get("hand_hover_enabled", hl["hand_hover_enabled"]))
-        hl["minion_hover_enabled"] = bool(body.get("minion_hover_enabled", hl["minion_hover_enabled"]))
-        hl["board_click_enabled"] = bool(body.get("board_click_enabled", hl.get("board_click_enabled", True)))
-        hl["start_emote_enabled"] = bool(body.get("start_emote_enabled", hl.get("start_emote_enabled", True)))
-        hl["think_hand_hover_enabled"] = bool(
-            body.get("think_hand_hover_enabled", hl.get("think_hand_hover_enabled", True))
-        )
-        hl["reset_mouse_to_corner"] = bool(
-            body.get("reset_mouse_to_corner", hl.get("reset_mouse_to_corner", False))
-        )
-        try:
-            lo = float(body.get("post_delay_min", hl["post_delay_min"]))
-            hi = float(body.get("post_delay_max", hl["post_delay_max"]))
-            h_lo = float(body.get("hover_min", hl["hover_min"]))
-            h_hi = float(body.get("hover_max", hl["hover_max"]))
-            m_lo = float(body.get("minion_hover_min", hl["minion_hover_min"]))
-            m_hi = float(body.get("minion_hover_max", hl["minion_hover_max"]))
-            drag_ratio = float(body.get("drag_ratio", hl.get("drag_ratio", 0.5)))
-        except (TypeError, ValueError):
-            return {"ok": False, "error": "延时时长/悬停时长/拖拽比例必须为数字。"}
-        lo = max(0.0, min(60.0, lo))
-        hi = max(lo, min(60.0, hi))
-        h_lo = max(0.05, min(30.0, h_lo))
-        h_hi = max(h_lo, min(30.0, h_hi))
-        m_lo = max(0.05, min(30.0, m_lo))
-        m_hi = max(m_lo, min(30.0, m_hi))
-        if drag_ratio > 1.0:
-            drag_ratio /= 100.0
-        drag_ratio = max(0.0, min(1.0, drag_ratio))
-        hl.update(
-            {
-                "post_delay_min": lo,
-                "post_delay_max": hi,
-                "hover_min": h_lo,
-                "hover_max": h_hi,
-                "minion_hover_min": m_lo,
-                "minion_hover_max": m_hi,
-                "drag_ratio": round(drag_ratio, 3),
-            }
-        )
-        if "preset" in body:
-            preset = str(body.get("preset") or "").strip().lower()
-            if preset in ("fast", "balanced", "casual"):
-                hl["preset"] = preset
-        if "seed" in body:
-            raw_seed = body.get("seed")
-            if raw_seed is None or str(raw_seed).strip() == "":
-                hl.pop("seed", None)
-            else:
-                try:
-                    hl["seed"] = int(raw_seed)
-                except (TypeError, ValueError):
-                    return {"ok": False, "error": "seed 必须为整数。"}
-        hl.pop("hover_seconds", None)
-        cfg["human_like"] = hl
-        state.save_config(cfg)
+        with cfg_mod._UI_CONFIG_LOCK:
+            cfg = state.load_config()
+            hl = current_human_like()
+            hl["enabled"] = bool(body.get("enabled", hl["enabled"]))
+            hl["hand_hover_enabled"] = bool(body.get("hand_hover_enabled", hl["hand_hover_enabled"]))
+            hl["minion_hover_enabled"] = bool(body.get("minion_hover_enabled", hl["minion_hover_enabled"]))
+            hl["board_click_enabled"] = bool(body.get("board_click_enabled", hl.get("board_click_enabled", True)))
+            hl["start_emote_enabled"] = bool(body.get("start_emote_enabled", hl.get("start_emote_enabled", True)))
+            hl["think_hand_hover_enabled"] = bool(
+                body.get("think_hand_hover_enabled", hl.get("think_hand_hover_enabled", True))
+            )
+            hl["reset_mouse_to_corner"] = bool(
+                body.get("reset_mouse_to_corner", hl.get("reset_mouse_to_corner", False))
+            )
+            try:
+                lo = float(body.get("post_delay_min", hl["post_delay_min"]))
+                hi = float(body.get("post_delay_max", hl["post_delay_max"]))
+                h_lo = float(body.get("hover_min", hl["hover_min"]))
+                h_hi = float(body.get("hover_max", hl["hover_max"]))
+                m_lo = float(body.get("minion_hover_min", hl["minion_hover_min"]))
+                m_hi = float(body.get("minion_hover_max", hl["minion_hover_max"]))
+                drag_ratio = float(body.get("drag_ratio", hl.get("drag_ratio", 0.5)))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "延时时长/悬停时长/拖拽比例必须为数字。"}
+            lo = max(0.0, min(60.0, lo))
+            hi = max(lo, min(60.0, hi))
+            h_lo = max(0.05, min(30.0, h_lo))
+            h_hi = max(h_lo, min(30.0, h_hi))
+            m_lo = max(0.05, min(30.0, m_lo))
+            m_hi = max(m_lo, min(30.0, m_hi))
+            if drag_ratio > 1.0:
+                drag_ratio /= 100.0
+            drag_ratio = max(0.0, min(1.0, drag_ratio))
+            hl.update(
+                {
+                    "post_delay_min": lo,
+                    "post_delay_max": hi,
+                    "hover_min": h_lo,
+                    "hover_max": h_hi,
+                    "minion_hover_min": m_lo,
+                    "minion_hover_max": m_hi,
+                    "drag_ratio": round(drag_ratio, 3),
+                }
+            )
+            if "preset" in body:
+                preset = str(body.get("preset") or "").strip().lower()
+                if preset in ("fast", "balanced", "casual"):
+                    hl["preset"] = preset
+            if "seed" in body:
+                raw_seed = body.get("seed")
+                if raw_seed is None or str(raw_seed).strip() == "":
+                    hl.pop("seed", None)
+                else:
+                    try:
+                        hl["seed"] = int(raw_seed)
+                    except (TypeError, ValueError):
+                        return {"ok": False, "error": "seed 必须为整数。"}
+            hl.pop("hover_seconds", None)
+            cfg["human_like"] = hl
+            state.save_config(cfg)
     state.log("SYS", f"活人感配置已保存：{'开启' if hl['enabled'] else '关闭'}（档位 {hl.get('preset', 'balanced')}）。")
     return {"ok": True, "message": "活人感配置已保存", "human_like": hl}
 
