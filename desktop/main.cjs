@@ -17,6 +17,11 @@ const os = require('os');
 const crypto = require('crypto');
 const { spawn, execFileSync } = require('child_process');
 const { RpcBridge } = require('./rpc-bridge.cjs');
+const {
+  shouldDisableHardwareAcceleration,
+  recordCrashAndDecideFallback,
+  buildFallbackDiagnosticHtml,
+} = require('./render-guard.cjs');
 const { bindMatchOverlay } = require('./match-overlay.cjs');
 const {
   isWindowsStorePythonAlias,
@@ -91,6 +96,8 @@ let envProbeInFlight = null;
 let envInstallInFlight = false;
 let lastEnvProbeResult = null;
 let forceResetPromise = null;
+let softwareRenderActive = false;
+let gpuFallbackRelaunching = false;
 
 function readJsonSafe(filePath) {
   try {
@@ -99,6 +106,31 @@ function readJsonSafe(filePath) {
   } catch {
     return null;
   }
+}
+
+function writeUiPreferencesPatch(patch) {
+  try {
+    const p = path.join(app.getPath('userData'), 'ui-preferences.json');
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    const prev = readJsonSafe(p) || {};
+    const next = { ...prev, ...(patch || {}) };
+    fs.writeFileSync(p, JSON.stringify(next, null, 2), 'utf8');
+    return next;
+  } catch {
+    return null;
+  }
+}
+
+// Configure software rendering BEFORE app.whenReady() if persisted or requested via CLI/env
+try {
+  const bootPrefs = readJsonSafe(path.join(app.getPath('userData'), 'ui-preferences.json'));
+  if (shouldDisableHardwareAcceleration({ argv: process.argv, env: process.env, prefs: bootPrefs })) {
+    softwareRenderActive = true;
+    app.disableHardwareAcceleration();
+    app.commandLine.appendSwitch('disable-gpu');
+  }
+} catch {
+  // ignore early boot preference errors
 }
 
 function isPidAlive(pid) {
@@ -958,6 +990,14 @@ function buildAppMenu() {
             }
           },
         },
+        {
+          label: '兼容渲染模式（禁用硬件加速）',
+          type: 'checkbox',
+          checked: softwareRenderActive,
+          click: () => {
+            void triggerSoftwareRenderRelaunch(!softwareRenderActive);
+          },
+        },
         { type: 'separator' },
         { role: 'reload', label: '刷新界面' },
         { role: 'forceReload', label: '强制刷新界面' },
@@ -1051,11 +1091,60 @@ async function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       backgroundThrottling: false,
-      additionalArguments: [`--hs-theme-mode=${savedThemeMode}`],
+      additionalArguments: [
+        `--hs-theme-mode=${savedThemeMode}`,
+        ...(softwareRenderActive ? ['--hs-software-render=1'] : []),
+      ],
     },
   });
 
   bindMatchOverlay(mainWindow, () => resolveBundledReactIndex(activeProjectRoot));
+
+  const showFallbackDiagnostic = (title, summary, detail) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    try {
+      if (IS_WIN) mainWindow.setSkipTaskbar(false);
+      if (!mainWindow.isVisible()) mainWindow.show();
+      const html = buildFallbackDiagnosticHtml({
+        title,
+        summary,
+        detail,
+        isDark: initialDark,
+        softwareRenderActive,
+      });
+      void mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    } catch {
+      // ignore
+    }
+  };
+
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return;
+    console.warn('[HearthStoneHelm] Main frame failed to load:', { errorCode, errorDescription, validatedURL });
+    showFallbackDiagnostic(
+      '主界面加载失败',
+      'Electron 窗口未能加载本地界面资源。若刚解压或被安全软件拦截，请确认安装包已完整解压并将目录加入安全中心排除项。',
+      `错误码: ${errorCode} (${errorDescription || 'unknown'})\n目标地址: ${validatedURL || '(empty)'}`
+    );
+  });
+
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    const reason = String(details?.reason || 'crashed');
+    if (reason === 'clean-exit' || isQuitting) return;
+    console.warn('[HearthStoneHelm] Renderer process gone:', details);
+    const prefs = readJsonSafe(getUiPreferencesPath()) || {};
+    const decision = recordCrashAndDecideFallback(prefs, { type: 'Renderer', reason });
+    writeUiPreferencesPatch(decision.nextPrefs);
+    if (decision.shouldFallbackToSoftware && !softwareRenderActive) {
+      void triggerSoftwareRenderRelaunch(true);
+      return;
+    }
+    showFallbackDiagnostic(
+      '界面渲染进程异常退出',
+      '渲染进程发生意外崩溃（常见于显卡驱动、远程桌面或游戏叠加层冲突）。点击下方按钮重试或切换兼容软件渲染模式。',
+      `退出原因: ${reason}\n退出码: ${details?.exitCode ?? 'unknown'}\n近 5 分钟崩溃次数: ${decision.crashCountInWindow}`
+    );
+  });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(String(url || ''))) {
@@ -1064,12 +1153,17 @@ async function createMainWindow() {
     return { action: 'deny' };
   });
 
-  mainWindow.once('ready-to-show', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (IS_WIN) mainWindow.setSkipTaskbar(false);
-      mainWindow.show();
-    }
-  });
+  let mainWindowShown = false;
+  const revealMainWindow = () => {
+    if (mainWindowShown || !mainWindow || mainWindow.isDestroyed()) return;
+    mainWindowShown = true;
+    if (IS_WIN) mainWindow.setSkipTaskbar(false);
+    mainWindow.show();
+  };
+
+  mainWindow.once('ready-to-show', revealMainWindow);
+  const visibilityGuardTimer = setTimeout(revealMainWindow, 5000);
+  mainWindow.once('closed', () => clearTimeout(visibilityGuardTimer));
 
   mainWindow.on('close', (e) => {
     if ((!IS_MAC && !IS_WIN) || isQuitting) return;
@@ -1294,10 +1388,61 @@ ipcMain.handle('hs:request-mac-permission', async (_event, kind) => {
   };
 });
 
+async function triggerSoftwareRenderRelaunch(enableSoftware) {
+  if (gpuFallbackRelaunching) return { ok: true };
+  gpuFallbackRelaunching = true;
+  writeUiPreferencesPatch({
+    disableHardwareAcceleration: Boolean(enableSoftware),
+    recentRenderCrashes: [],
+  });
+  const baseArgs = process.argv
+    .slice(1)
+    .filter((a) => a !== '--disable-gpu' && a !== '--software-render');
+  if (enableSoftware) baseArgs.push('--disable-gpu');
+  isQuitting = true;
+  await stopManagedBackend(false).catch(() => {});
+  app.relaunch({ args: baseArgs });
+  app.exit(0);
+  return { ok: true };
+}
+
 ipcMain.handle('hs:relaunch-app', async () => {
+  isQuitting = true;
+  await stopManagedBackend(false).catch(() => {});
   app.relaunch();
   app.exit(0);
   return { ok: true };
+});
+
+ipcMain.handle('hs:retry-load-ui', async () => {
+  const root = activeProjectRoot || (await resolveProjectRoot(false));
+  if (!root || !mainWindow || mainWindow.isDestroyed()) return { ok: false };
+  try {
+    if (rpcBridge.isRunning()) {
+      await loadCockpitView(root);
+    } else {
+      await openReactSetupView(root, false);
+    }
+    return { ok: true };
+  } catch (err) {
+    console.warn('[HearthStoneHelm] Retry load UI failed:', err);
+    return { ok: false };
+  }
+});
+
+ipcMain.handle('hs:relaunch-software-render', async (_event, enableSoftware) => {
+  return triggerSoftwareRenderRelaunch(Boolean(enableSoftware));
+});
+
+ipcMain.handle('hs:open-logs-dir', async () => {
+  const root = activeProjectRoot || path.join(app.getPath('userData'), 'runtime-workspace');
+  const logsDir = path.join(root, 'logs');
+  try {
+    await shell.openPath(fs.existsSync(logsDir) ? logsDir : root);
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
 });
 
 ipcMain.handle('hs:relaunch-as-admin', async () => {
@@ -1442,6 +1587,19 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => showAndFocusMainWindow());
+
+  app.on('child-process-gone', (_event, details) => {
+    const kind = String(details?.type || '');
+    const reason = String(details?.reason || '');
+    if (kind !== 'GPU' || reason === 'clean-exit' || isQuitting) return;
+    console.warn('[HearthStoneHelm] GPU child process gone:', details);
+    const prefs = readJsonSafe(getUiPreferencesPath()) || {};
+    const decision = recordCrashAndDecideFallback(prefs, { type: 'GPU', reason });
+    writeUiPreferencesPatch(decision.nextPrefs);
+    if (decision.shouldFallbackToSoftware && !softwareRenderActive) {
+      void triggerSoftwareRenderRelaunch(true);
+    }
+  });
 
   app.whenReady().then(async () => {
     buildAppMenu();

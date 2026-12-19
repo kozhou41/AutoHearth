@@ -41,6 +41,7 @@ declare global {
       onOverlay?: (receive: (data: OverlayData) => void) => () => void;
       overlayLayout?: (height: number, stopRect: DOMRectInit | null) => void;
       platform: string;
+      softwareRenderActive?: boolean;
       backendUrl?: string;
       initialThemeMode?: ThemeMode | null;
       notifyThemeChanged?: (isDark: boolean) => void;
@@ -74,6 +75,9 @@ declare global {
       }>;
       relaunchApp?: () => Promise<{ ok: boolean }>;
       relaunchAsAdmin?: () => Promise<{ ok: boolean; error?: string }>;
+      retryLoadUi?: () => Promise<{ ok: boolean }>;
+      relaunchSoftwareRender?: (enableSoftware: boolean) => Promise<{ ok: boolean }>;
+      openLogsDir?: () => Promise<{ ok: boolean }>;
       forceStopBackend?: () => Promise<{
         ok: boolean;
         restarted?: boolean;

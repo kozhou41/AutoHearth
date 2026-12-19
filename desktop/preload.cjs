@@ -2,11 +2,13 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const themeArg = (process.argv || []).find((a) => a.startsWith('--hs-theme-mode='));
 const initialThemeMode = themeArg ? themeArg.slice('--hs-theme-mode='.length) : '';
+const softwareRenderActive = (process.argv || []).includes('--hs-software-render=1');
 
 const isOverlay = process.argv.includes('--hs-match-overlay');
 contextBridge.exposeInMainWorld('hsDesktop', isOverlay ? {
   isElectron: true,
   platform: process.platform,
+  softwareRenderActive,
   onOverlay: (receive) => {
     const handler = (_event, data) => receive(data);
     ipcRenderer.on('hs:match-data', handler);
@@ -19,6 +21,7 @@ contextBridge.exposeInMainWorld('hsDesktop', isOverlay ? {
   isElectron: true,
   updateOverlay: (data) => ipcRenderer.send('hs:match-update', data),
   platform: process.platform,
+  softwareRenderActive,
   initialThemeMode: ['light', 'dark', 'system'].includes(initialThemeMode)
     ? initialThemeMode
     : null,
@@ -49,6 +52,9 @@ contextBridge.exposeInMainWorld('hsDesktop', isOverlay ? {
   requestMacPermission: (kind) => ipcRenderer.invoke('hs:request-mac-permission', String(kind || 'all')),
   relaunchApp: () => ipcRenderer.invoke('hs:relaunch-app'),
   relaunchAsAdmin: () => ipcRenderer.invoke('hs:relaunch-as-admin'),
+  retryLoadUi: () => ipcRenderer.invoke('hs:retry-load-ui'),
+  relaunchSoftwareRender: (enableSoftware) => ipcRenderer.invoke('hs:relaunch-software-render', Boolean(enableSoftware)),
+  openLogsDir: () => ipcRenderer.invoke('hs:open-logs-dir'),
   forceStopBackend: () => ipcRenderer.invoke('hs:force-stop-backend'),
   onEnvLog: (callback) => {
     const handler = (_event, line) => callback(line);

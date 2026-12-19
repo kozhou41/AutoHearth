@@ -89,7 +89,7 @@ jobs:
           pnpm --dir desktop install --frozen-lockfile
 
       - name: Run Frontend & Desktop tests
-        run: node --experimental-strip-types --test frontend/tests/matchOverlay.test.mjs frontend/tests/windowsBootstrap.test.mjs frontend/tests/hearthstoneArt.test.mjs frontend/tests/rpcBridge.test.mjs
+        run: node --experimental-strip-types --test frontend/tests/matchOverlay.test.mjs frontend/tests/windowsBootstrap.test.mjs frontend/tests/hearthstoneArt.test.mjs frontend/tests/rpcBridge.test.mjs frontend/tests/renderGuard.test.mjs
 
       - name: Sync version into desktop/package.json
         shell: bash
@@ -225,7 +225,7 @@ jobs:
 
       - name: Run Frontend & Desktop tests
         shell: bash
-        run: node --experimental-strip-types --test frontend/tests/matchOverlay.test.mjs frontend/tests/windowsBootstrap.test.mjs frontend/tests/hearthstoneArt.test.mjs frontend/tests/rpcBridge.test.mjs
+        run: node --experimental-strip-types --test frontend/tests/matchOverlay.test.mjs frontend/tests/windowsBootstrap.test.mjs frontend/tests/hearthstoneArt.test.mjs frontend/tests/rpcBridge.test.mjs frontend/tests/renderGuard.test.mjs
 
       - name: Sync version into desktop/package.json
         shell: bash

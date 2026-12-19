@@ -31,6 +31,7 @@
     "files": [
       "main.cjs",
       "rpc-bridge.cjs",
+      "render-guard.cjs",
       "match-overlay.cjs",
       "windows-bootstrap.cjs",
       "preload.cjs",
