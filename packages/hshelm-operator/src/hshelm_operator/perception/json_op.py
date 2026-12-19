@@ -19,19 +19,26 @@ def download_json(json_path):
 
 
 def read_json(re_download=False):
-    from hshelm_operator.paths import resolve_runtime_dir as _resolve_runtime_dir
-    json_path = str(_resolve_runtime_dir() / "cards.json")
+    from hshelm_operator.paths import (
+        resolve_cards_json_path as _resolve_cards_json_path,
+        resolve_runtime_dir as _resolve_runtime_dir,
+    )
+    bundled_path = _resolve_cards_json_path()
+    runtime_path = _resolve_runtime_dir() / "cards.json"
 
-    if not os.path.exists(json_path):
+    if not bundled_path.is_file():
         sys_print("未找到cards.json,试图通过网络下载文件")
-        download_json(json_path)
+        download_json(str(runtime_path))
+        target_path = runtime_path
     elif re_download:
         sys_print("疑似有新版本炉石数据，正在重新下载最新文件")
-        download_json(json_path)
+        download_json(str(runtime_path))
+        target_path = runtime_path
     else:
         sys_print("cards.json已存在")
+        target_path = bundled_path
 
-    with open(json_path, "r", encoding="utf8") as f:
+    with open(str(target_path), "r", encoding="utf8") as f:
         json_string = f.read()
         json_list = json.loads(json_string)
         json_dict = {}

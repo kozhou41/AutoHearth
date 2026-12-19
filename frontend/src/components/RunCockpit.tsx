@@ -110,7 +110,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
     !isMac && status?.strategy_options?.some((item) => item.key === 'hsbox')
   );
   const isSdkStrategyKey = (k: string) =>
-    k === 'mcp:agent' || k.startsWith('rule:') || k.startsWith('ext:') || k.startsWith('http:');
+    k.startsWith('rule:') || k.startsWith('ext:') || k.startsWith('http:');
   const sdkServerSelected = isSdkStrategyKey(serverKey);
   const [decisionMode, setDecisionMode] = useState<'box_ocr' | 'box_dom' | 'hearthpilot' | 'sdk'>(
     sdkServerSelected
@@ -235,7 +235,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
         }
         setSelectedSdkKey(targetSdk);
         setDecisionMode('sdk');
-        message.success('已切换至「开放 SDK / 外部策略 / MCP」模式');
+        message.success('已切换至「开放 SDK / 外部策略」模式');
         await onRefreshStatus();
       } else {
         setDecisionMode('hearthpilot');
@@ -738,7 +738,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                       { value: 'box_ocr', label: '盒子 OCR', disabled: isMac },
                       { value: 'box_dom', label: '盒子 DOM', disabled: isMac },
                       { value: 'hearthpilot', label: 'HearthPilot' },
-                      { value: 'sdk', label: '开放 SDK / 外部策略 / MCP' },
+                      { value: 'sdk', label: '开放 SDK / 外部策略' },
                     ]}
                     onChange={(value) =>
                       void handleSelectDecisionMode(
@@ -750,7 +750,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                     icon={<PlugsConnected size={14} weight="bold" />}
                     onClick={() => setExtModalOpen(true)}
                   >
-                    外部策略 / MCP
+                    外部策略
                   </Button>
                 </Space>
               </div>
@@ -770,9 +770,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <Text strong style={{ fontSize: 13 }}>当前 SDK 策略</Text>
                   <Tag bordered={false} color="processing" style={{ margin: 0 }}>
-                    {selectedSdkKey === 'mcp:agent'
-                      ? 'MCP 双脑防烧绳'
-                      : selectedSdkKey.startsWith('rule:')
+                    {selectedSdkKey.startsWith('rule:')
                       ? '内置零显卡规则'
                       : '子进程 / HTTP 隔离'}
                   </Tag>

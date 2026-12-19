@@ -210,7 +210,8 @@ def is_cancelled() -> bool:
 
 
 # ---------------------------------------------------------------- 模板资源
-TEMPLATE_DIR = ROOT / "assets" / "ui_templates"
+from hshelm_operator.paths import resolve_ui_templates_dir as _resolve_ui_templates_dir
+TEMPLATE_DIR = _resolve_ui_templates_dir()
 TEMPLATE_FILE = {
     "traditional": "traditional_text.png",
     "deck_select_title": "deck_select_title_text.png",

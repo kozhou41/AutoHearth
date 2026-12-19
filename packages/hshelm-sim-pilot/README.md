@@ -7,3 +7,4 @@ AGPL-3.0 HearthPilot & FasterStone simulation, inference, and training package:
 - `strategy.py` / `trainer.py`: Canonical `StrategyProvider` and `TrainerProvider` adapters wrapping the real engine.
 - `hardware.py` / `dll_guard.py` / `upstream_sync.py`: CUDA/MPS/CPU probing, C# source SHA-256 stale-DLL rebuild guard, and `UPSTREAM.json` patch management.
 - `dotnet/HsHelmSimHost.csproj` & `sim_env.py`: Zero-patch `.NET 10` FasterStone simulator host exposing `HearthstoneSimEnv` (`reset`/`step`) for arbitrary Python strategies.
+- `vendor/HearthPilot/`: Clean upstream `AmazingAmbudance/HearthPilot` Git Submodule (zero local edits).

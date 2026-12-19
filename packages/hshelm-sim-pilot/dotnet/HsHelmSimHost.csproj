@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <HearthPilotDir Condition="'$(HearthPilotDir)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../../HearthPilot'))</HearthPilotDir>
+    <HearthPilotDir Condition="'$(HearthPilotDir)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../vendor/HearthPilot'))</HearthPilotDir>
     <FasterStone Condition="'$(FasterStone)' == ''">$(HearthPilotDir)/fasterstone</FasterStone>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>

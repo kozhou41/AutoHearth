@@ -1,0 +1,306 @@
+/**
+ * Portless Electron <-> Python JSON-RPC stdio bridge.
+ *
+ * Zero localhost ports are bound: requests and responses travel strictly as
+ * UTF-8 NDJSON frames over child.stdin / child.stdout while child.stderr is
+ * continuously drained into a bounded diagnostic ring buffer.
+ */
+
+const { spawn } = require('child_process');
+
+const IS_WIN = process.platform === 'win32';
+
+class RpcBridge {
+  constructor() {
+    this.proc = null;
+    this.projectRoot = null;
+    this.pid = 0;
+    this.groupPid = 0;
+    this.isProcessGroup = false;
+    this.versionInfo = null;
+    this.ready = false;
+    this.stderrBuf = '';
+    this._stdoutRemainder = '';
+    this._nextId = 1;
+    this._pending = new Map();
+    this._startPromise = null;
+    this._onUnexpectedExit = null;
+  }
+
+  isRunning() {
+    return Boolean(this.proc && this.ready && this.proc.exitCode === null);
+  }
+
+  async start({ projectRoot, cmd, args, env, timeoutMs = 25000, onUnexpectedExit = null }) {
+    if (this.isRunning() && this.projectRoot === projectRoot) {
+      return this.getInfo();
+    }
+    if (this._startPromise) {
+      return this._startPromise;
+    }
+    this._onUnexpectedExit = onUnexpectedExit;
+    this._startPromise = new Promise((resolve, reject) => {
+      let settled = false;
+      this.stderrBuf = '';
+      this._stdoutRemainder = '';
+      this.ready = false;
+      this.projectRoot = projectRoot;
+
+      const child = spawn(cmd, args, {
+        cwd: projectRoot,
+        env,
+        windowsHide: true,
+        detached: !IS_WIN,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      this.proc = child;
+      this.pid = child.pid || 0;
+      this.groupPid = child.pid || 0;
+      this.isProcessGroup = !IS_WIN && this.groupPid > 1;
+
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(
+          new Error(
+            `启动无端口 Python 桌面引擎超时。\n命令: ${cmd} ${args.join(' ')}\n${this.stderrBuf}`
+          )
+        );
+      }, timeoutMs);
+
+      const failPendingAll = (reason) => {
+        for (const [, entry] of this._pending.entries()) {
+          clearTimeout(entry.timer);
+          entry.reject(new Error(reason));
+        }
+        this._pending.clear();
+      };
+
+      const handleLine = (line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        let msg;
+        try {
+          msg = JSON.parse(trimmed);
+        } catch {
+          return;
+        }
+        if (msg && msg.type === 'ready') {
+          this.ready = true;
+          this.pid = Number(msg.pid) || this.pid;
+          this.versionInfo = msg.version || null;
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            resolve(this.getInfo());
+          }
+          return;
+        }
+        if (msg && msg.id != null) {
+          const entry = this._pending.get(msg.id);
+          if (entry) {
+            this._pending.delete(msg.id);
+            clearTimeout(entry.timer);
+            entry.resolve({
+              ok: Boolean(msg.ok),
+              status: Number(msg.status || 200),
+              data: msg.data,
+            });
+          }
+        }
+      };
+
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => {
+        this._stdoutRemainder += chunk;
+        let idx;
+        while ((idx = this._stdoutRemainder.indexOf('\n')) !== -1) {
+          const line = this._stdoutRemainder.slice(0, idx);
+          this._stdoutRemainder = this._stdoutRemainder.slice(idx + 1);
+          handleLine(line);
+        }
+      });
+
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', (chunk) => {
+        this.stderrBuf += chunk;
+        if (this.stderrBuf.length > 16000) {
+          this.stderrBuf = this.stderrBuf.slice(-16000);
+        }
+      });
+
+      child.on('error', (err) => {
+        this.ready = false;
+        if (this.proc === child) this.proc = null;
+        failPendingAll(`桌面引擎启动失败: ${err.message}`);
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(`无法启动 Python 桌面引擎: ${err.message}\n命令: ${cmd} ${args.join(' ')}`));
+        }
+      });
+
+      child.on('exit', (code, sig) => {
+        this.ready = false;
+        if (this.proc === child) this.proc = null;
+        failPendingAll(`桌面引擎已退出 (code=${code}, signal=${sig || 'none'})`);
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(
+            new Error(
+              `桌面引擎提前退出 (code=${code})。\n命令: ${cmd} ${args.join(' ')}\n${this.stderrBuf}`
+            )
+          );
+        } else if (this._onUnexpectedExit) {
+          this._onUnexpectedExit(code, this.stderrBuf);
+        }
+      });
+    }).finally(() => {
+      this._startPromise = null;
+    });
+
+    return this._startPromise;
+  }
+
+  getInfo() {
+    return {
+      pid: this.pid,
+      groupPid: this.groupPid,
+      isProcessGroup: this.isProcessGroup,
+      projectRoot: this.projectRoot,
+      version: this.versionInfo,
+      ready: this.ready,
+    };
+  }
+
+  request({ method = 'GET', path = '/', query = null, body = null, timeoutMs = 12000 } = {}) {
+    if (!this.proc || !this.ready || !this.proc.stdin || this.proc.stdin.destroyed) {
+      return Promise.reject(new Error('桌面引擎尚未就绪'));
+    }
+    const id = this._nextId++;
+    const frame = JSON.stringify({
+      id,
+      method: String(method || 'GET').toUpperCase(),
+      path: String(path || '/'),
+      ...(query ? { query } : {}),
+      ...(body != null ? { body } : {}),
+    });
+
+    return new Promise((resolve, reject) => {
+      const effectiveTimeout = Number(timeoutMs) > 0 ? Number(timeoutMs) : 30000;
+      const timer = setTimeout(() => {
+        this._pending.delete(id);
+        reject(new Error('后端响应超时（可能已阻塞）'));
+      }, effectiveTimeout);
+
+      this._pending.set(id, { resolve, reject, timer });
+      try {
+        this.proc.stdin.write(frame + '\n', 'utf8');
+      } catch (err) {
+        this._pending.delete(id);
+        clearTimeout(timer);
+        reject(err);
+      }
+    });
+  }
+
+  async stop({ forceKillProcessTree, hardKillIfStillAlive, isPidAlive, keepIntent = false, timeoutMs = 2000 } = {}) {
+    const child = this.proc;
+    const targetPid = this.groupPid || this.pid || (child && child.pid) || 0;
+    const serverPid = this.pid || targetPid;
+    const isGroup = this.isProcessGroup;
+    const waitMs = Math.max(500, Number(timeoutMs) || 2000);
+
+    if (this.isRunning()) {
+      try {
+        await Promise.race([
+          this.request({ method: 'POST', path: '/api/cancel', body: { source: 'shutdown' }, timeoutMs: 500 }),
+          new Promise((r) => setTimeout(r, 550)),
+        ]);
+      } catch {
+        // ignore
+      }
+      try {
+        await Promise.race([
+          this.request({ method: 'POST', path: '/api/serve/stop', body: { keep_intent: keepIntent }, timeoutMs: 800 }),
+          new Promise((r) => setTimeout(r, 850)),
+        ]);
+      } catch {
+        // ignore
+      }
+    }
+
+    try {
+      if (child && child.stdin && !child.stdin.destroyed) {
+        child.stdin.end();
+      }
+    } catch {
+      // ignore
+    }
+
+    if (isPidAlive) {
+      const deadline = Date.now() + waitMs;
+      while (Date.now() < deadline) {
+        const alive = isPidAlive(serverPid) || (targetPid !== serverPid && isPidAlive(targetPid));
+        if (!alive) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      if ((isPidAlive(serverPid) || isPidAlive(targetPid)) && forceKillProcessTree) {
+        forceKillProcessTree(targetPid || serverPid, isGroup);
+        if (serverPid && serverPid !== targetPid) {
+          forceKillProcessTree(serverPid, false);
+        }
+        await new Promise((r) => setTimeout(r, 350));
+        if (hardKillIfStillAlive) {
+          hardKillIfStillAlive(targetPid || serverPid, isGroup);
+          if (serverPid && serverPid !== targetPid) {
+            hardKillIfStillAlive(serverPid, false);
+          }
+        }
+      }
+    } else if (child && child.exitCode === null) {
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            // ignore
+          }
+          setTimeout(() => {
+            if (child.exitCode === null) {
+              try {
+                child.kill('SIGKILL');
+              } catch {
+                // ignore
+              }
+            }
+            finish();
+          }, 300);
+        }, waitMs);
+        child.once('exit', finish);
+        child.once('close', finish);
+      });
+    }
+
+    for (const [, entry] of this._pending.entries()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error('桌面引擎已停止'));
+    }
+    this._pending.clear();
+    this.proc = null;
+    this.ready = false;
+    this.pid = 0;
+    this.groupPid = 0;
+    this.isProcessGroup = false;
+  }
+}
+
+module.exports = { RpcBridge };

@@ -22,9 +22,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
 
+from hshelm_operator.paths import resolve_cards_json_path as _resolve_cards_json_path
 from hshelm_operator.paths import resolve_runtime_dir as _resolve_runtime_dir
 ROOT = _resolve_runtime_dir()
-CARDS_PATH = ROOT / "cards.json"
+CARDS_PATH = _resolve_cards_json_path()
 
 # 中文职业名 → 炉石日志里的 CLASS 枚举值。
 # 日志里的 tag=CLASS 给的是 MAGE / PRIEST 这种枚举，用户配置里更可能写中文。

@@ -12,18 +12,14 @@ def resolve_project_root() -> Path:
         return Path(env_root).expanduser().resolve()
     here = Path(__file__).resolve()
     for parent in here.parents:
-        if (parent / "hslegend-arriver").is_dir() or (parent / "HearthPilot").is_dir():
+        if (parent / "packages" / "hshelm-strategies").is_dir() or (parent / "desktop").is_dir():
             return parent
     return Path.cwd().resolve()
 
 
 def resolve_runtime_root() -> Path:
-    """Resolve the runtime working dir (typically `hslegend-arriver/` or `HSHELM_HOME`)."""
+    """Resolve the runtime working dir (`HSHELM_HOME` or project root)."""
     env_home = os.environ.get("HSHELM_HOME", "").strip()
     if env_home:
         return Path(env_home).expanduser().resolve()
-    proj = resolve_project_root()
-    arr = proj / "hslegend-arriver"
-    if arr.is_dir():
-        return arr
-    return proj
+    return resolve_project_root()

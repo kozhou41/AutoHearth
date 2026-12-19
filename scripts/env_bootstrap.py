@@ -317,14 +317,17 @@ def _parse_semver_tuple(ver_text: str) -> tuple[int, int, int]:
 
 
 def _pilot_root(project_root: Path) -> Path:
-    """Return the HearthPilot directory, preferring official case `HearthPilot`."""
+    """Return the HearthPilot directory, preferring nested vendor path inside hshelm-sim-pilot."""
+    vendor = project_root / "packages" / "hshelm-sim-pilot" / "vendor" / "HearthPilot"
+    if vendor.is_dir():
+        return vendor
     upper = project_root / "HearthPilot"
     if upper.is_dir():
         return upper
     legacy = project_root / "hearthpilot"
     if legacy.is_dir():
         return legacy
-    return upper
+    return vendor
 
 
 def _read_required_dotnet_sdk(project_root: Path) -> tuple[int, int, int]:

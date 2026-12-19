@@ -1,25 +1,16 @@
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-ARRIVER_ROOT = REPO_ROOT / "hslegend-arriver"
-for _p in (str(ARRIVER_ROOT), str(ARRIVER_ROOT / "src")):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-import _srcpath  # noqa: F401,E402
-
-import battle_record  # noqa: E402
-from fsm_runtime import ocr_probes  # noqa: E402
-from hslegend.adapters.legacy.actions import PlayCardAction  # noqa: E402
-from hslegend.adapters.legacy.recommendation import AdaptedAction  # noqa: E402
-from hslegend.application.recommendation_flow import (  # noqa: E402
+from hshelm_operator.actuator.fsm_runtime import ocr_probes
+from hshelm_operator.core.adapters.legacy.actions import PlayCardAction
+from hshelm_operator.core.adapters.legacy.recommendation import AdaptedAction
+from hshelm_operator.core.application.recommendation_flow import (
     FlowStepStatus,
     RecommendationFlow,
 )
-from hslegend.domain.recommendation import ActionKind, ProposedAction, SlotRef  # noqa: E402
+from hshelm_operator.core.domain.recommendation import ActionKind, ProposedAction, SlotRef
+from hshelm_operator.telemetry import battle_record
 
 
 class _DummyFrame:

@@ -661,31 +661,8 @@ def save_hearthpilot_settings(patch: dict) -> dict:
     return hearthpilot_settings()
 
 
-def mcp_hosting_settings() -> dict:
-    """读取 MCP 智能体防烧绳与录制配置（带安全默认值）。"""
-    from hshelm_operator.runtime.sdk_host import normalize_mcp_hosting_settings
-
-    raw = _load_ui_config().get("mcp_hosting")
-    return normalize_mcp_hosting_settings(raw)
-
-
-def save_mcp_hosting_settings(patch: dict) -> dict:
-    """持久化 MCP 智能体托管与防烧绳配置到 ui_config.json。"""
-    from hshelm_operator.runtime.sdk_host import normalize_mcp_hosting_settings, sync_mcp_coordinator
-
-    data = _load_ui_config()
-    merged = dict(mcp_hosting_settings())
-    if isinstance(patch, dict):
-        merged.update(patch)
-    norm = normalize_mcp_hosting_settings(merged)
-    data["mcp_hosting"] = norm
-    CONFIG_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    sync_mcp_coordinator(norm)
-    return norm
-
-
 def strategy_choices() -> dict:
-    """推荐来源、HearthPilot 训练套牌、内置规则、外部插件与 MCP 托管。"""
+    """推荐来源、HearthPilot 训练套牌、内置规则与外部策略插件。"""
     choices = {STRATEGY_BOX: "炉石盒子"} if sys.platform == "win32" else {}
     try:
         from hshelm_sim_pilot.planner import list_strategy_labels

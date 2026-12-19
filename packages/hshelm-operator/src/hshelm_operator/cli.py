@@ -1,4 +1,4 @@
-"""Unified `hshelm` CLI combining SDK tools (`play`, `mcp`, `inspect-plugin`, `replay-log`, `safe-port`) and `hsctl`."""
+"""Unified `hshelm` CLI combining SDK tools (`play`, `inspect-plugin`, `replay-log`, `safe-port`) and `hsctl`."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from hshelm_protocol import load_manifest
 from hshelm_protocol.worker import main as worker_main
 
 from . import hsctl_cli
-from .mcp.gateway import main as mcp_main
 from .perception import log_op
 from .perception.log_state import LogState, update_state
 from .perception.observation_adapter import observation_from_strategy_state
@@ -58,8 +57,6 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_play.add_argument("--log-root", type=str, default="")
     p_play.add_argument("--max-steps", type=int, default=0, help="Stop after N decisions (0 = unlimited)")
 
-    sub.add_parser("mcp", help="Run the 5-layer anti-rope hshelm-mcp stdio server")
-
     p_ctl = sub.add_parser("ctl", help="Forward arguments to hsctl console CLI")
     p_ctl.add_argument("ctl_args", nargs=argparse.REMAINDER)
 
@@ -76,8 +73,6 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
     if args.cmd == "run-worker":
         return worker_main(["--strategy-dir", args.strategy_dir])
-    if args.cmd == "mcp":
-        return mcp_main()
     if args.cmd == "ctl":
         return int(hsctl_cli.main(args.ctl_args) or 0)
     if args.cmd == "play":

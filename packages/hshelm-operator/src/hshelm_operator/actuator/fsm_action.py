@@ -81,11 +81,8 @@ def get_decision_engine(strategy_key=None):
             except Exception:
                 pass
         if sdk_host.is_sdk_strategy_key(wanted):
-            from hshelm_operator.perception import config as _cfg
-
             _decision_engine = sdk_host.build_sdk_decision_engine(
                 wanted,
-                mcp_cfg=_cfg.mcp_hosting_settings(),
                 report=sys_print,
             )
         else:
@@ -1350,19 +1347,6 @@ def refresh_snapshot():
             if turn_val is not None:
                 _diag_ctx.bind_turn(int(turn_val))
         except Exception:  # silent-ok: diagnostics context is best-effort
-            pass
-        try:
-            from hshelm_operator.runtime import sdk_host
-
-            if strategy_setting() == sdk_host.MCP_STRATEGY_KEY:
-                rope_rem = None
-                if _decision_engine is not None and hasattr(_decision_engine, "notify_turn_state"):
-                    rope_rem = _decision_engine.notify_turn_state(
-                        int(getattr(_snapshot_cache, "game_num_turns_in_play", 1) or 1),
-                        is_my_turn=bool(getattr(_snapshot_cache, "is_my_turn", False)),
-                    )
-                sdk_host.update_mcp_live_observation(_snapshot_cache, rope_remaining_sec=rope_rem)
-        except Exception:
             pass
     return _snapshot_cache
 
@@ -2946,11 +2930,7 @@ def _run_automatic_battle_step_with_snapshot(snapshot):
         return None
     force_concede = _strategy_concede_reason(snapshot)
     if not force_concede:
-        from hshelm_operator.mcp.gateway import GLOBAL_MCP_COORDINATOR
-
-        if GLOBAL_MCP_COORDINATOR.consume_concede_request():
-            force_concede = "MCP 智能体发起认输"
-        elif _decision_engine is not None and hasattr(_decision_engine, "consume_concede_request"):
+        if _decision_engine is not None and hasattr(_decision_engine, "consume_concede_request"):
             if _decision_engine.consume_concede_request():
                 force_concede = "外部策略发起认输"
     if force_concede:
@@ -3073,7 +3053,7 @@ def Battling():
                 else:
                     info_print("你输了")
                 try:
-                    import cumulative_stats
+                    from hshelm_operator.telemetry import cumulative_stats
                     cumulative_stats.record_game(won=won_game)
                 except Exception:
                     pass

@@ -271,7 +271,7 @@ def maybe_concede(fsm, snapshot) -> bool:
 def do_concede(fsm, reason=None) -> None:
     fsm.concede_count += 1
     try:
-        import cumulative_stats
+        from hshelm_operator.telemetry import cumulative_stats
         cumulative_stats.record_concede()
     except Exception:
         pass

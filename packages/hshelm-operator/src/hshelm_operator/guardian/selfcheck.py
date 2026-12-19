@@ -79,8 +79,6 @@ DEPENDENCIES: tuple[dict, ...] = (
     {"imports": ("psutil",), "dist": ("psutil",), "why": "炉石进程存活检测"},
     {"imports": ("pynput",), "dist": ("pynput",), "why": "鼠标按钮枚举与输入兼容"},
     {"imports": ("requests",), "dist": ("Requests",), "why": "卡牌数据下载"},
-    {"imports": (), "dist": ("mcp",), "metadata_only": True,
-     "required": False, "why": "MCP server（mcp_server.py）；缺了只是 MCP 不可用"},
 )
 
 _PIN_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*==\s*([^\s;]+)")

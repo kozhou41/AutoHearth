@@ -72,8 +72,13 @@ def test_hsbox_strategy_uses_real_migrated_fields_parser():
     assert trace.winrate is not None and abs(trace.winrate - 0.635) < 1e-6
 
 
-def test_legacy_box_api_shim_aliases_canonical_module():
-    import box_api.reader as legacy_reader
-    import hshelm_strategies.hsbox.box_api.reader as canonical_reader
+def test_canonical_hsbox_modules_import_cleanly():
+    import hshelm_strategies.hsbox.box_api.health as health_mod
+    import hshelm_strategies.hsbox.box_api.launcher as launcher_mod
+    import hshelm_strategies.hsbox.box_api.reader as reader_mod
+    import hshelm_strategies.hsbox.ocr.paddle_adapter as paddle_mod
 
-    assert legacy_reader is canonical_reader
+    assert hasattr(reader_mod, "BoxApiRecommendationReader")
+    assert hasattr(health_mod, "box_health")
+    assert hasattr(launcher_mod, "launch_box_for_mode")
+    assert hasattr(paddle_mod, "PaddleOcrAdapter")

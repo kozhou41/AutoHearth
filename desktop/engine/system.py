@@ -1,0 +1,611 @@
+"""System diagnostics, live permissions/services, env bootstrap, status snapshot, and graceful shutdown."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Optional
+
+from hshelm_operator.guardian import selfcheck
+from hshelm_operator.perception import config as cfg_mod
+from hshelm_operator.perception import hs_logging, version
+from hshelm_operator.telemetry import cumulative_stats
+
+from . import automation, resident, settings, state, training
+
+# ---------------------------------------------------------------- Selfcheck
+_selfcheck_state: dict[str, Any] = {"result": None, "lock": threading.Lock()}
+_ENV_INSTALL_MGR: Any = None
+
+
+def run_selfcheck(force: bool = False) -> dict[str, Any]:
+    with _selfcheck_state["lock"]:
+        cached = _selfcheck_state["result"]
+    if cached is not None and not force:
+        return cached
+    try:
+        result = selfcheck.run_checks()
+    except Exception as exc:
+        hs_logging.log_exception("控制台未捕获异常", emit_fn=state.log)
+        result = {
+            "ok": False,
+            "failed": 1,
+            "warned": 0,
+            "passed": 0,
+            "total": 0,
+            "summary": f"自检执行失败：{type(exc).__name__}: {exc}",
+            "python": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+            "checked_at": datetime.now().isoformat(timespec="seconds"),
+            "items": [],
+        }
+    with _selfcheck_state["lock"]:
+        _selfcheck_state["result"] = result
+    return result
+
+
+def start_selfcheck_async() -> threading.Thread:
+    def _run() -> None:
+        try:
+            run_selfcheck(force=True)
+        except Exception:
+            pass
+
+    t = threading.Thread(target=_run, name="hs-selfcheck", daemon=True)
+    t.start()
+    return t
+
+
+def selfcheck_summary() -> dict[str, Any]:
+    with _selfcheck_state["lock"]:
+        result = _selfcheck_state["result"]
+    if not result:
+        return {"checked": False}
+    return {
+        "checked": True,
+        "ok": bool(result.get("ok")),
+        "failed": int(result.get("failed", 0)),
+        "warned": int(result.get("warned", 0)),
+        "summary": result.get("summary", ""),
+        "checked_at": result.get("checked_at"),
+        "python": result.get("python"),
+    }
+
+
+def api_selfcheck(force: bool = True) -> dict[str, Any]:
+    return {"ok": True, "result": run_selfcheck(force=force)}
+
+
+# ---------------------------------------------------------------- Live Permissions & Services
+def live_permissions_snapshot() -> dict[str, Any]:
+    if sys.platform != "darwin":
+        return {"platform": sys.platform, "accessibility": True, "screen": True}
+    try:
+        from hshelm_operator.core.adapters.platform.macos import check_permissions
+
+        perms = check_permissions()
+        return {
+            "platform": "darwin",
+            "accessibility": bool(perms.get("input")),
+            "screen": bool(perms.get("screen")),
+        }
+    except Exception:
+        return {"platform": "darwin", "accessibility": False, "screen": False}
+
+
+def is_process_running_by_names(names: tuple[str, ...]) -> bool:
+    try:
+        import psutil
+
+        exact = {n.strip().lower().removesuffix(".exe").removesuffix(".app") for n in names if n}
+        for p in psutil.process_iter(["name"]):
+            raw = str((p.info or {}).get("name") or "").strip().lower()
+            if not raw or "hearthstonehelm" in raw or "hearthhelm" in raw or "炉石星舵" in raw:
+                continue
+            norm = raw.removesuffix(".exe").removesuffix(".app")
+            if norm in exact:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def live_services_snapshot(cfg: dict[str, Any], hotkey_ok: bool) -> list[dict[str, Any]]:
+    now = time.monotonic()
+    box_mode = cfg_mod.uses_box_ai()
+    cache = state.LIVE_SERVICES_CACHE
+    if box_mode == cache.get("box_mode") and (now - float(cache["ts"])) < 1.2 and cache["items"]:
+        return list(cache["items"])
+
+    bnet_up = False
+    try:
+        from hshelm_operator.viewport import get_screen as _gs
+
+        bnet_up = bool(_gs.get_battlenet_hwnd())
+    except Exception:
+        pass
+    if not bnet_up:
+        bnet_up = is_process_running_by_names(("battle.net", "战网"))
+
+    hs_up = False
+    try:
+        from hshelm_operator.viewport import get_screen as _gs
+
+        hs_up = bool(_gs.test_hs_available())
+    except Exception:
+        pass
+    if not hs_up:
+        hs_up = is_process_running_by_names(("hearthstone", "炉石传说"))
+
+    if not box_mode and (now - float(cache["pilot_ts"])) >= 3.5:
+        try:
+            from hshelm_sim_pilot.planner import probe_hearthpilot_environment
+
+            pinfo = probe_hearthpilot_environment()
+            cache["pilot_ready"] = bool(pinfo.get("ready"))
+            cache["pilot_detail"] = str(pinfo.get("summary") or "HearthPilot 推理服务未就绪")
+        except Exception as exc:
+            cache["pilot_ready"] = False
+            cache["pilot_detail"] = f"HearthPilot 探测异常：{exc}"
+        cache["pilot_ts"] = now
+    pilot_up = bool(cache["pilot_ready"])
+
+    raw_log_root = str((cfg or {}).get("log_root") or "").strip()
+    logs_up = bool(raw_log_root and Path(raw_log_root).expanduser().is_dir())
+
+    items: list[dict[str, Any]] = [
+        {
+            "key": "hearthstone",
+            "label": "《炉石传说》客户端",
+            "running": hs_up,
+            "detail": "《炉石传说》运行中" if hs_up else "《炉石传说》未启动",
+        },
+        {
+            "key": "battlenet",
+            "label": "战网客户端 (Battle.net)",
+            "running": bnet_up,
+            "detail": "战网客户端运行中" if bnet_up else "战网客户端未启动",
+        },
+        {
+            "key": "hearthpilot",
+            "label": "HearthPilot 推理引擎",
+            "running": pilot_up,
+            "detail": cache["pilot_detail"] or "HearthPilot 推理引擎未启动",
+        },
+        {
+            "key": "hs_logs",
+            "label": "炉石对局日志服务",
+            "running": logs_up,
+            "detail": f"日志目录就绪 ({raw_log_root})" if logs_up else f"日志目录未就绪 ({raw_log_root})",
+        },
+        {
+            "key": "hotkey",
+            "label": f"全局急停服务 ({state.STOP_HOTKEY_DISPLAY})",
+            "running": bool(hotkey_ok),
+            "detail": (
+                f"全局急停监听 ({state.STOP_HOTKEY_DISPLAY}) 已就绪"
+                if hotkey_ok
+                else f"全局急停监听 ({state.STOP_HOTKEY_DISPLAY}) 未就绪"
+            ),
+        },
+    ]
+    if box_mode:
+        from hshelm_strategies.hsbox.box_api.health import box_health, box_health_error
+
+        st = box_health()
+        box_st = settings.cached_box_status()
+        dom_enabled = bool(cfg_mod.box_dom_settings().get("enabled"))
+        items = [item for item in items if item["key"] != "hearthpilot"]
+        if st == "running":
+            if dom_enabled:
+                detail = (
+                    f"炉石盒子运行中（DOM 端口 {box_st['port']} 已就绪）"
+                    if box_st.get("cdp_ready")
+                    else f"炉石盒子运行中，但 DOM 端口 {box_st['port']} 未就绪（点「启动盒子」重启开启）"
+                )
+            else:
+                detail = "炉石盒子运行中（OCR 模式）"
+        else:
+            detail = box_health_error(st) or "炉石盒子未启动（请点「启动盒子」）"
+        items.append(
+            {
+                "key": "hsbox",
+                "label": "炉石盒子",
+                "running": st == "running" and (not dom_enabled or bool(box_st.get("cdp_ready"))),
+                "detail": detail,
+            }
+        )
+    cache["box_mode"] = box_mode
+    cache["ts"] = now
+    cache["items"] = items
+    return list(items)
+
+
+def api_macos_request_permissions(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    if sys.platform != "darwin":
+        return {"ok": False, "error": "仅适用于 macOS"}
+    body = body or {}
+    kind = str(body.get("kind") or "all").strip().lower()
+    try:
+        import Quartz
+        from ApplicationServices import AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt
+
+        if kind in ("accessibility", "all"):
+            AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: True})
+        if kind in ("screen", "all") and hasattr(Quartz, "CGRequestScreenCaptureAccess"):
+            Quartz.CGRequestScreenCaptureAccess()
+    except Exception:
+        pass
+    pane_url = (
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        if kind == "screen"
+        else "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+    )
+    try:
+        subprocess.Popen(["open", pane_url], close_fds=True)
+    except Exception:
+        pass
+    msg = (
+        "已打开「系统设置 → 隐私与安全性 → 录屏与系统录音」，请勾选开启权限。"
+        if kind == "screen"
+        else "已打开「系统设置 → 隐私与安全性 → 辅助功能」，请勾选开启权限。"
+        if kind == "accessibility"
+        else "已唤起 macOS 隐私与安全性权限面板，请勾选开启「辅助功能」与「录屏」权限。"
+    )
+    return {"ok": True, "message": msg, "permissions": live_permissions_snapshot()}
+
+
+# ---------------------------------------------------------------- Env Bootstrap Manager
+def _get_env_install_mgr():
+    global _ENV_INSTALL_MGR
+    if _ENV_INSTALL_MGR is None:
+        scripts_dir = str(state.REPO_ROOT / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import env_bootstrap
+
+        _ENV_INSTALL_MGR = env_bootstrap.EnvInstallManager(state.REPO_ROOT)
+    return _ENV_INSTALL_MGR
+
+
+def api_env_status() -> dict[str, Any]:
+    snap = _get_env_install_mgr().snapshot()
+    snap["permissions"] = live_permissions_snapshot()
+    return snap
+
+
+def api_env_install(body: Optional[dict[str, Any]] = None) -> tuple[dict[str, Any], int]:
+    body = body or {}
+    if getattr(state.CTRL, "automation_thread", None) is not None:
+        return {"ok": False, "error": "自动化对战正在运行中，请先停止后再执行环境安装"}, 409
+    mirror = str(body.get("mirror") or "tuna").strip().lower()
+    force_sync = bool(body.get("force_sync", True))
+    force_rebuild = bool(body.get("force_rebuild", False))
+    mgr = _get_env_install_mgr()
+    started, msg = mgr.start(
+        mirror=mirror,
+        force_sync=force_sync,
+        force_rebuild_dotnet=force_rebuild,
+        include_pilot=not bool(body.get("box_only")),
+        log_callback=lambda line: state.log("SYS", f"[环境准备] {line}"),
+    )
+    if not started:
+        return {"ok": False, "error": msg, "env": mgr.snapshot()}, 409
+    return {"ok": True, "message": msg, "env": mgr.snapshot()}, 200
+
+
+# ---------------------------------------------------------------- Live Match & Status Snapshot
+def _concede_detect_state() -> dict[str, Any]:
+    with state.CTRL.lock:
+        fsm = state.CTRL.fsm
+        running = state.CTRL.automation_thread is not None
+        active_in_match = bool(
+            running and fsm is not None and getattr(fsm, "FSM_state", "") in ("Choosing Card", "Battling")
+        )
+    if active_in_match and fsm is not None and hasattr(fsm, "concede_detection_state"):
+        try:
+            return fsm.concede_detection_state()
+        except Exception:
+            pass
+    cfg = dict(cfg_mod.DEFAULT_AUTO_CONCEDE)
+    saved = state.load_config().get("auto_concede")
+    if isinstance(saved, dict):
+        cfg.update({k: v for k, v in saved.items() if v is not None})
+    return {
+        "enabled": bool(cfg["enabled"]),
+        "threshold": float(cfg["threshold"]),
+        "rounds": int(cfg["rounds"]),
+        "rate": None,
+        "streak": 0,
+        "checked_turn": None,
+        "triggered": False,
+    }
+
+
+def _liveness_state() -> dict[str, Any]:
+    with state.CTRL.lock:
+        fsm = state.CTRL.fsm
+    if fsm is not None and hasattr(fsm, "hearthstone_liveness_state"):
+        try:
+            return fsm.hearthstone_liveness_state()
+        except Exception:
+            pass
+    try:
+        from hshelm_operator.guardian.safety.hearthstone_liveness import default_monitor
+
+        st = dict(default_monitor().sample(in_game=False))
+    except Exception:
+        st = {"enabled": True, "status": "unknown", "process": "unknown", "log_age": None, "alert": None}
+    st.setdefault("alert", None)
+    return st
+
+
+def _name_match_state() -> dict[str, Any]:
+    with state.CTRL.lock:
+        fsm = state.CTRL.fsm
+    if fsm is not None and hasattr(fsm, "player_name_state"):
+        try:
+            return fsm.player_name_state()
+        except Exception:
+            pass
+    return {"config": (state.load_config().get("name") or "").strip(), "players": {}, "matched": None}
+
+
+def _win_window_process_name(hwnd: int) -> str:
+    try:
+        import psutil
+        import win32process
+
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        if pid and pid > 0:
+            return str(psutil.Process(pid).name() or "").lower()
+    except Exception:
+        pass
+    return ""
+
+
+def game_window_bounds() -> Optional[dict[str, int]]:
+    try:
+        if sys.platform == "darwin":
+            from hshelm_operator.core.adapters.platform import macos
+
+            win = macos.find_hearthstone_window()
+            if win and macos.is_window_frontmost(win.window_id):
+                bar = macos._estimate_titlebar_height(win.left, win.top, win.width, win.height)
+                return dict(x=win.left, y=win.top + bar, width=win.width, height=win.height - bar)
+        elif sys.platform == "win32":
+            import win32gui
+            from hshelm_operator.viewport import display_mapping, get_screen
+
+            display_mapping.dpi_aware()
+            hwnd = get_screen.get_HS_hwnd()
+            if not hwnd or not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd):
+                return None
+            fg = win32gui.GetForegroundWindow()
+            allow = fg == hwnd
+            if not allow and fg:
+                try:
+                    fg_title = str(win32gui.GetWindowText(fg) or "")
+                except Exception:
+                    fg_title = ""
+                if fg_title == "炉石星舵 · 对局":
+                    allow = True
+                elif _win_window_process_name(fg) in ("hsang.exe", "hearthstone.exe"):
+                    allow = True
+            if allow:
+                x, y = win32gui.ClientToScreen(hwnd, (0, 0))
+                _, _, w, h = win32gui.GetClientRect(hwnd)
+                if w > 0 and h > 0:
+                    return dict(x=int(x), y=int(y), width=int(w), height=int(h))
+    except Exception:
+        return None
+    return None
+
+
+def status_snapshot() -> dict[str, Any]:
+    with state.CTRL.lock:
+        cfg = state.load_config()
+        fsm = state.CTRL.fsm
+        running = state.CTRL.automation_thread is not None
+        phase = state.CTRL.phase
+        if running and fsm is not None and fsm.stop_after_current_game and phase == "playing":
+            phase = "stopping"
+        fsm_state = (fsm.FSM_state if (running and fsm is not None) else "") or ""
+        games = int(fsm.game_count) if fsm is not None else 0
+        wins = int(fsm.win_count) if fsm is not None else 0
+        concedes = int(getattr(fsm, "concede_count", 0) or 0) if fsm is not None else 0
+        time_begin = float(getattr(fsm, "time_begin", 0.0) or 0.0) if (running and fsm is not None) else 0.0
+        stop_after = bool(fsm.stop_after_current_game) if (running and fsm is not None) else False
+        sched = state.CTRL.schedule
+        start_iso = sched["start"].isoformat(timespec="minutes") if sched.get("start") else None
+        end_iso = sched["end"].isoformat(timespec="minutes") if sched.get("end") else None
+        err = state.CTRL.last_error
+        summary = state.CTRL.last_summary
+        stopped_by = state.CTRL.stopped_by
+        hotkey_ok = state.CTRL.hotkey_registered
+        starting = state.CTRL.starting
+        prepared = state.CTRL.prepared
+        advisor = state.CTRL.advisor
+        match = advisor.match if advisor is not None else None
+        if running and fsm_state in ("Choosing Card", "Battling"):
+            live = getattr(fsm, "log_state", None)
+            match = {"id": state.current_match_id(), "mulligan": fsm_state == "Choosing Card"}
+            try:
+                if live and live.available:
+                    match.update(turn=live.game_num_turns_in_play, our_turn=live.is_my_turn)
+            except (KeyError, ValueError, TypeError):
+                pass
+
+    active_match = bool(running and fsm_state in ("Choosing Card", "Battling"))
+    if advisor is not None:
+        active_match = match is not None
+        time_begin = match["started"] if match else 0
+    elapsed = max(0, int(time.time() - time_begin)) if (active_match and time_begin > 0) else 0
+    win_rate = round(wins * 100.0 / games, 1) if games else 0.0
+    strategy_key = cfg_mod.strategy_setting()
+    strategy_info = {"key": strategy_key, "label": cfg_mod.strategy_label(strategy_key)}
+    box_fallback_info = cfg_mod.box_fallback_settings()
+    box_fallback_info["strategy_label"] = cfg_mod.strategy_label(box_fallback_info.get("strategy", ""))
+    try:
+        cum_stats = cumulative_stats.load_stats()
+    except Exception:
+        cum_stats = {
+            "total_games": games,
+            "total_wins": wins,
+            "total_concede_count": concedes,
+            "total_win_rate": win_rate,
+        }
+    return {
+        "server_time": datetime.now().isoformat(timespec="seconds"),
+        "started_at": state.SERVER_STARTED_AT,
+        "uptime_seconds": max(0, int(time.time() - state.SERVER_STARTED_AT)),
+        "version": version.version_info(),
+        "is_admin": state.IS_ADMIN,
+        "running": running,
+        "starting": starting,
+        "prepared": prepared,
+        "overlay_running": False,
+        "phase": phase,
+        "stopped_by": stopped_by,
+        "stop_after_game": stop_after,
+        "state": fsm_state,
+        "state_label": (
+            state.STATE_LABELS.get(fsm_state, fsm_state or "运行中")
+            if running
+            else ("启动中…" if starting else ("定时待命" if phase == "waiting" else "待机"))
+        ),
+        "in_game": active_match,
+        "advising": advisor is not None,
+        "match": {**match, "window": game_window_bounds()} if match else None,
+        "games": games,
+        "wins": wins,
+        "concede_count": concedes,
+        "win_rate": win_rate,
+        "total_games": int(cum_stats["total_games"]),
+        "total_wins": int(cum_stats["total_wins"]),
+        "total_concede_count": int(cum_stats["total_concede_count"]),
+        "total_win_rate": float(cum_stats["total_win_rate"]),
+        "game_elapsed_sec": elapsed,
+        "schedule_start": start_iso,
+        "schedule_end": end_iso,
+        "concede": cfg.get("auto_concede") or dict(cfg_mod.DEFAULT_AUTO_CONCEDE),
+        "concede_detect": _concede_detect_state(),
+        "auto_surrender": cfg.get("auto_surrender") or dict(cfg_mod.DEFAULT_AUTO_SURRENDER),
+        "surrenders": settings.surrender_state(),
+        "rank_stop": settings.rank_stop_state(),
+        "human_like": settings.current_human_like(),
+        "liveness": _liveness_state(),
+        "resident": resident.resident_state(),
+        "name_match": _name_match_state(),
+        "delays": settings.current_delays(),
+        "strategy": strategy_info,
+        "strategy_options": cfg_mod.strategy_options(),
+        "joint": cfg_mod.joint_setting(),
+        "max_search": cfg_mod.max_search_setting(),
+        "box_fallback": box_fallback_info,
+        "box_dom": cfg_mod.box_dom_settings(),
+        "box_status": settings.cached_box_status(),
+        "auto_evolution": {},
+        "box_context": settings.cached_box_context_summary(),
+        "selfcheck": selfcheck_summary(),
+        "live_services": live_services_snapshot(cfg, hotkey_ok),
+        "permissions": live_permissions_snapshot(),
+        "config": {"name": cfg.get("name", ""), "log_root": cfg.get("log_root", "")},
+        "last_error": err,
+        "last_summary": summary,
+        "hotkey_ok": hotkey_ok,
+        "hotkey_label": state.STOP_HOTKEY_DISPLAY,
+        "theme_mode": cfg_mod.theme_mode_setting(),
+        "training_running": training.training_is_busy_safe(),
+        "active_inference_model": training.active_inference_model_brief(),
+    }
+
+
+# ---------------------------------------------------------------- Graceful Shutdown
+def terminate_child_inference_processes() -> None:
+    try:
+        training.get_training_svc().shutdown()
+    except Exception:
+        pass
+    try:
+        fsm = state.CTRL.fsm
+        if fsm is not None:
+            for obj in (
+                getattr(fsm, "_decision_engine", None),
+                getattr(fsm, "local_planner", None),
+                getattr(getattr(fsm, "recommendation_flow", None), "planner", None),
+            ):
+                closer = getattr(obj, "close", None)
+                if callable(closer):
+                    try:
+                        closer()
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    try:
+        import psutil
+
+        me = psutil.Process(os.getpid())
+        skip_exes = {"hearthstone.exe", "hearthstone", "battle.net.exe", "battle.net", "hsang.exe", "hsang"}
+        children = []
+        for ch in me.children(recursive=True):
+            try:
+                cname = (ch.name() or "").strip().lower()
+            except Exception:
+                cname = ""
+            if cname not in skip_exes:
+                children.append(ch)
+        for ch in children:
+            try:
+                ch.terminate()
+            except Exception:
+                pass
+        if children:
+            _, alive = psutil.wait_procs(children, timeout=1.2)
+            for ch in alive:
+                try:
+                    ch.kill()
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+def self_shutdown(keep_intent: bool = False) -> None:
+    try:
+        if state.CTRL.automation_thread is not None:
+            try:
+                if keep_intent:
+                    automation.api_stop({"mode": "now", "_resident_internal": True, "keep_schedule": True})
+                else:
+                    automation.api_stop({"mode": "now"})
+            except Exception:
+                pass
+            deadline = time.time() + 6.0
+            while time.time() < deadline and state.CTRL.automation_thread is not None:
+                time.sleep(0.15)
+    except Exception:
+        pass
+    if not keep_intent:
+        try:
+            resident.record_manual_stop("桌面客户端退出", scope="console")
+        except Exception:
+            pass
+    try:
+        settings.stop_calibration()
+    except Exception:
+        pass
+    terminate_child_inference_processes()
+    os._exit(0)
+
+
+def api_serve_stop(body: Optional[dict[str, Any]] = None) -> tuple[dict[str, Any], int]:
+    body = body or {}
+    keep_intent = bool(body.get("keep_intent"))
+    threading.Thread(target=self_shutdown, args=(keep_intent,), name="hs-self-stop", daemon=True).start()
+    return {"ok": True, "message": "已受理：桌面引擎正在优雅退出"}, 200

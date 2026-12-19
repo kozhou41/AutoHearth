@@ -1,10 +1,6 @@
-[build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
-
 [project]
 name = "hearthstonehelm"
-version = "2026.12.16"
+version = "2026.12.19"
 description = "HearthStoneHelm — Cross-platform macOS & Windows Hearthstone neural-search decision & autonomous desktop client"
 requires-python = ">=3.12,<3.13"
 dependencies = [
@@ -14,7 +10,6 @@ dependencies = [
     "hshelm-sim-pilot",
     "zstandard>=0.23",
     "click>=8.1",
-    "mcp>=1.0",
     "numpy>=2.0",
     "opencv-python-headless>=4.10; sys_platform != 'win32'",
     "Pillow>=10.0",
@@ -43,11 +38,8 @@ dev = [
     "pytest>=8.0",
 ]
 
-[project.scripts]
-hslegend-onegame = "hslegend.entrypoints.onegame:main"
-
 [tool.uv]
-package = true
+package = false
 
 [tool.uv.workspace]
 members = [
@@ -63,12 +55,6 @@ hshelm-operator = { workspace = true }
 hshelm-strategies = { workspace = true }
 hshelm-sim-pilot = { workspace = true }
 
-[tool.setuptools]
-package-dir = {"" = "hslegend-arriver/src"}
-
-[tool.setuptools.packages.find]
-where = ["hslegend-arriver/src"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["hslegend-arriver", "hslegend-arriver/src", "scripts"]
+pythonpath = ["desktop", "scripts"]

@@ -31,18 +31,13 @@ from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent
-ARRIVER_ROOT = (
-    REPO_ROOT / "hslegend-arriver"
-    if (REPO_ROOT / "hslegend-arriver").is_dir()
-    else REPO_ROOT / "arriver"
-)
-for _p in (str(ARRIVER_ROOT), str(ARRIVER_ROOT / "src")):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-import _srcpath  # noqa: F401,E402
+for _pkg in ("hshelm-protocol", "hshelm-operator", "hshelm-strategies", "hshelm-sim-pilot"):
+    _src = str(REPO_ROOT / "packages" / _pkg / "src")
+    if _src not in sys.path:
+        sys.path.insert(0, _src)
 
-import config  # noqa: E402
-from hslegend.adapters.hearthpilot.planner import (  # noqa: E402
+from hshelm_operator.perception import config  # noqa: E402
+from hshelm_sim_pilot.planner import (  # noqa: E402
     list_checkpoints,
     probe_hearthpilot_environment,
     resolve_hearthpilot_paths,

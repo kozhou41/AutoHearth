@@ -14,7 +14,6 @@ import type {
   LogPage,
   MacPermissionsState,
   ManagedModelItem,
-  McpHostingState,
   PairedEvaluationReport,
   PluginsOverviewResponse,
   RankStopConfig,
@@ -23,13 +22,13 @@ import type {
   SelfCheckResult,
   StatusSnapshot,
   ThemeMode,
+  TrainingCudaUpgradeStatus,
   TrainingJobStatus,
   TrainingJobSummary,
-  TrainingLogLine,
   TrainingLearningCurve,
+  TrainingLogLine,
   TrainingOverviewResponse,
   TrainingPlanRecommendation,
-  TrainingCudaUpgradeStatus,
 } from './types';
 import type { OverlayData } from './matchView';
 
@@ -46,6 +45,18 @@ declare global {
       initialThemeMode?: ThemeMode | null;
       notifyThemeChanged?: (isDark: boolean) => void;
       saveThemeMode?: (mode: ThemeMode, isDark: boolean) => void;
+      rpcInvoke?: (req: {
+        method?: string;
+        path: string;
+        body?: unknown;
+        timeoutMs?: number;
+      }) => Promise<unknown>;
+      getPathForFile?: (file: File) => string;
+      pickDirectory?: (title?: string) => Promise<string>;
+      exportModel?: (
+        modelId: string,
+        kind: 'weight' | 'backup'
+      ) => Promise<{ ok: boolean; canceled?: boolean; savedPath?: string; message?: string; error?: string }>;
       probeEnv?: () => Promise<EnvStatusResponse>;
       installEnv?: (mirror: string, boxOnly?: boolean) => Promise<{
         ok: boolean;
@@ -66,7 +77,6 @@ declare global {
       forceStopBackend?: () => Promise<{
         ok: boolean;
         restarted?: boolean;
-        url?: string;
         error?: string;
       }>;
       onEnvLog?: (callback: (line: string) => void) => () => void;
@@ -93,10 +103,61 @@ function baseUrl(): string {
   return '';
 }
 
+function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
 async function requestJson<T>(path: string, init?: RequestInit, timeoutMs = 12000): Promise<T> {
+  // Primary path inside Electron: portless IPC <-> Python JSON-RPC stdio
+  if (typeof window !== 'undefined' && typeof window.hsDesktop?.rpcInvoke === 'function') {
+    if (init?.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const method = (init?.method || 'GET').toUpperCase();
+    let parsedBody: unknown = undefined;
+    if (typeof init?.body === 'string' && init.body.trim()) {
+      try {
+        parsedBody = JSON.parse(init.body);
+      } catch {
+        parsedBody = undefined;
+      }
+    }
+    const rpcPromise = window.hsDesktop.rpcInvoke({
+      method,
+      path,
+      body: parsedBody,
+      timeoutMs,
+    }) as Promise<T>;
+
+    if (!init?.signal) {
+      return rpcPromise;
+    }
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+      init.signal!.addEventListener('abort', onAbort, { once: true });
+      rpcPromise.then(
+        (val) => {
+          init.signal!.removeEventListener('abort', onAbort);
+          resolve(val);
+        },
+        (err) => {
+          init.signal!.removeEventListener('abort', onAbort);
+          reject(err);
+        }
+      );
+    });
+  }
+
+  // Fallback for standalone browser dev mode
   const base = baseUrl();
   if (!base && typeof window !== 'undefined' && window.location.protocol === 'file:') {
-    throw new Error('后端尚未启动（首次运行环境引导模式）');
+    throw new Error('桌面引擎尚未启动（首次运行环境引导模式）');
   }
   const controller = new AbortController();
   const timer = timeoutMs > 0 ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
@@ -148,7 +209,6 @@ export async function forceStopAutomation(options?: {
     lastError = err instanceof Error ? err.message : '停止请求超时';
   }
 
-  // If graceful /api/stop returned ok, verify within 2.0s that automation actually exited
   if (gracefulOk) {
     const deadline = Date.now() + 2000;
     while (Date.now() < deadline) {
@@ -164,7 +224,6 @@ export async function forceStopAutomation(options?: {
     }
   }
 
-  // Best-effort secondary /api/cancel if we haven't tried it yet
   if (!includeCancel) {
     try {
       await api.cancelAll();
@@ -174,28 +233,18 @@ export async function forceStopAutomation(options?: {
         return { ok: true, forced: false, message: gracefulMsg || '已强制中止挂机' };
       }
     } catch {
-      // Fall through to Electron process-tree force reset
+      // escalate below
     }
   }
 
-  // Final guarantee: if still running or backend is deadlocked, let Electron kill & respawn backend
   if (typeof window !== 'undefined' && window.hsDesktop?.forceStopBackend) {
     options?.onEscalate?.();
     try {
       const reset = await window.hsDesktop.forceStopBackend();
       if (reset.ok) {
-        return {
-          ok: true,
-          forced: true,
-          message: '检测到后端阻塞，已强制终止并重启引擎恢复待机',
-        };
+        return { ok: true, forced: true, message: '检测到引擎阻塞，已强制终止并重启恢复待机' };
       }
-      return {
-        ok: false,
-        forced: true,
-        message: '',
-        error: reset.error || '强制重置引擎失败',
-      };
+      return { ok: false, forced: true, message: '', error: reset.error || '强制重置引擎失败' };
     } catch (err) {
       return {
         ok: false,
@@ -232,56 +281,52 @@ export const api = {
         total_win_rate: number;
       };
       error?: string;
-    }>('/api/stats/reset', {
-      method: 'POST',
-      body: '{}',
-    }),
+    }>('/api/stats/reset', { method: 'POST', body: '{}' }),
 
   getLogs: (seq: number, streamId: string, signal: AbortSignal) =>
     requestJson<LogPage<LogEntry>>(
-      `/api/logs?batch=1&seq=${seq}&stream_id=${encodeURIComponent(streamId)}`, { signal }, 2500
+      `/api/logs?batch=1&seq=${seq}&stream_id=${encodeURIComponent(streamId)}`,
+      { signal },
+      2500
     ),
 
   getSelfCheck: (force = false) =>
     force
-      ? requestJson<{ ok: boolean; result: SelfCheckResult }>('/api/selfcheck', {
-          method: 'POST',
-          body: '{}',
-        })
+      ? requestJson<{ ok: boolean; result: SelfCheckResult }>('/api/selfcheck', { method: 'POST', body: '{}' })
       : requestJson<{ ok: boolean; result: SelfCheckResult }>('/api/selfcheck'),
 
   getHearthPilot: () => requestJson<HearthPilotEndpointInfo>('/api/hearthpilot'),
-  calibrateBox: () => requestJson<ApiResult>('/api/calibrate', {
-    method: 'POST',
-    body: JSON.stringify({ target: 'recommendation' }),
-  }),
+
+  calibrateBox: () =>
+    requestJson<ApiResult>('/api/calibrate', {
+      method: 'POST',
+      body: JSON.stringify({ target: 'recommendation' }),
+    }),
+
   fetchRegions: async (): Promise<RegionsPreviewResponse> => {
-    const raw = await requestJson<
-      RegionsPreviewResponse & { result?: RegionsPreviewResponse }
-    >('/api/regions', undefined, 15000);
+    const raw = await requestJson<RegionsPreviewResponse & { result?: RegionsPreviewResponse }>(
+      '/api/regions',
+      undefined,
+      15000
+    );
     if (raw && raw.result && typeof raw.result === 'object') {
       return { ...raw.result, ok: Boolean(raw.ok && raw.result.ok), error: raw.error || raw.result.error };
     }
     return raw;
   },
-  setBoxDom: (enabled: boolean) => requestJson<ApiResult>('/api/box_dom', {
-    method: 'POST',
-    body: JSON.stringify({ enabled }),
-  }),
+
+  setBoxDom: (enabled: boolean) =>
+    requestJson<ApiResult>('/api/box_dom', { method: 'POST', body: JSON.stringify({ enabled }) }),
+
   launchBox: (mode: 'dom' | 'ocr', restartIfRunning = true) =>
     requestJson<ApiResult>(
       '/api/box/launch',
-      {
-        method: 'POST',
-        body: JSON.stringify({ mode, restart_if_running: restartIfRunning }),
-      },
+      { method: 'POST', body: JSON.stringify({ mode, restart_if_running: restartIfRunning }) },
       35000
     ),
+
   alignHearthstoneWindow: (width = 1920, height = 1080) =>
-    requestJson<ApiResult>('/api/hs_window/align', {
-      method: 'POST',
-      body: JSON.stringify({ width, height }),
-    }),
+    requestJson<ApiResult>('/api/hs_window/align', { method: 'POST', body: JSON.stringify({ width, height }) }),
 
   searchCards: async (query: string): Promise<Array<{ id: string; name: string; cost?: number }>> => {
     if (!query.trim()) return [];
@@ -291,11 +336,7 @@ export const api = {
       cards?: Array<{ id?: string; card_id?: string; name: string; cost?: number }>;
     }>(`/api/card_search?q=${encodeURIComponent(query.trim())}`);
     const list = resp.items || resp.cards || [];
-    return list.map((c) => ({
-      id: String(c.id || c.card_id || c.name),
-      name: c.name,
-      cost: c.cost,
-    }));
+    return list.map((c) => ({ id: String(c.id || c.card_id || c.name), name: c.name, cost: c.cost }));
   },
 
   start: (strategy: string) =>
@@ -305,60 +346,28 @@ export const api = {
     }),
 
   setAdvisor: (enabled: boolean, strategy: string) =>
-    requestJson<ApiResult>('/api/advisor', {
-      method: 'POST',
-      body: JSON.stringify({ enabled, strategy }),
-    }),
+    requestJson<ApiResult>('/api/advisor', { method: 'POST', body: JSON.stringify({ enabled, strategy }) }),
 
   stop: (mode: 'now' | 'after_game') =>
-    requestJson<ApiResult>(
-      '/api/stop',
-      {
-        method: 'POST',
-        body: JSON.stringify({ mode }),
-      },
-      3500
-    ),
+    requestJson<ApiResult>('/api/stop', { method: 'POST', body: JSON.stringify({ mode }) }, 3500),
 
   cancelAll: () =>
-    requestJson<ApiResult>(
-      '/api/cancel',
-      {
-        method: 'POST',
-        body: JSON.stringify({}),
-      },
-      3000
-    ),
+    requestJson<ApiResult>('/api/cancel', { method: 'POST', body: '{}' }, 3000),
 
   concedeNow: () =>
-    requestJson<ApiResult>('/api/concede_now', {
-      method: 'POST',
-      body: JSON.stringify({}),
-    }),
+    requestJson<ApiResult>('/api/concede_now', { method: 'POST', body: '{}' }),
 
   enterBattle: (mode = 'standard') =>
-    requestJson<ApiResult>('/api/enter_battle', {
-      method: 'POST',
-      body: JSON.stringify({ mode }),
-    }),
+    requestJson<ApiResult>('/api/enter_battle', { method: 'POST', body: JSON.stringify({ mode }) }),
 
   restartHearthstone: () =>
-    requestJson<ApiResult>('/api/restart_hearthstone', {
-      method: 'POST',
-      body: JSON.stringify({ confirm: true }),
-    }),
+    requestJson<ApiResult>('/api/restart_hearthstone', { method: 'POST', body: JSON.stringify({ confirm: true }) }),
 
   saveStrategy: (strategy: string) =>
-    requestJson<ApiResult>('/api/strategy', {
-      method: 'POST',
-      body: JSON.stringify({ strategy, hot: true }),
-    }),
+    requestJson<ApiResult>('/api/strategy', { method: 'POST', body: JSON.stringify({ strategy, hot: true }) }),
 
   saveConfig: (name: string, log_root: string) =>
-    requestJson<ApiResult>('/api/config', {
-      method: 'POST',
-      body: JSON.stringify({ name, log_root }),
-    }),
+    requestJson<ApiResult>('/api/config', { method: 'POST', body: JSON.stringify({ name, log_root }) }),
 
   checkLog: (log_root: string) =>
     requestJson<
@@ -373,10 +382,7 @@ export const api = {
     >(`/api/check_log?path=${encodeURIComponent(log_root)}`),
 
   saveConcede: (cfg: ConcedeConfig) =>
-    requestJson<ApiResult>('/api/concede', {
-      method: 'POST',
-      body: JSON.stringify({ ...cfg, hot: true }),
-    }),
+    requestJson<ApiResult>('/api/concede', { method: 'POST', body: JSON.stringify({ ...cfg, hot: true }) }),
 
   saveSurrenderRules: (cfg: AutoSurrenderConfig, confirm = false) =>
     requestJson<
@@ -385,40 +391,22 @@ export const api = {
         hit?: string;
         errors?: Array<{ path?: string; message?: string }>;
       }
-    >('/api/surrender_rules', {
-      method: 'POST',
-      body: JSON.stringify({ config: cfg, confirm, hot: true }),
-    }),
+    >('/api/surrender_rules', { method: 'POST', body: JSON.stringify({ config: cfg, confirm, hot: true }) }),
 
   saveHumanLike: (cfg: Partial<HumanLikeConfig>) =>
-    requestJson<ApiResult>('/api/human_like', {
-      method: 'POST',
-      body: JSON.stringify({ ...cfg, hot: true }),
-    }),
+    requestJson<ApiResult>('/api/human_like', { method: 'POST', body: JSON.stringify({ ...cfg, hot: true }) }),
 
   saveDelays: (cfg: Partial<DelaysConfig>) =>
-    requestJson<ApiResult>('/api/delays', {
-      method: 'POST',
-      body: JSON.stringify({ ...cfg, hot: true }),
-    }),
+    requestJson<ApiResult>('/api/delays', { method: 'POST', body: JSON.stringify({ ...cfg, hot: true }) }),
 
   saveRankStop: (cfg: Partial<RankStopConfig>) =>
-    requestJson<ApiResult>('/api/rank_stop', {
-      method: 'POST',
-      body: JSON.stringify({ ...cfg, hot: true }),
-    }),
+    requestJson<ApiResult>('/api/rank_stop', { method: 'POST', body: JSON.stringify({ ...cfg, hot: true }) }),
 
   saveResident: (cfg: Partial<ResidentConfig>) =>
-    requestJson<ApiResult>('/api/resident', {
-      method: 'POST',
-      body: JSON.stringify({ ...cfg, hot: true }),
-    }),
+    requestJson<ApiResult>('/api/resident', { method: 'POST', body: JSON.stringify({ ...cfg, hot: true }) }),
 
   saveHearthPilot: (cfg: Record<string, unknown>) =>
-    requestJson<ApiResult>('/api/hearthpilot', {
-      method: 'POST',
-      body: JSON.stringify({ ...cfg, hot: true }),
-    }),
+    requestJson<ApiResult>('/api/hearthpilot', { method: 'POST', body: JSON.stringify({ ...cfg, hot: true }) }),
 
   setSchedule: (start: string, end: string | null, strategy: string) =>
     requestJson<ApiResult>('/api/schedule', {
@@ -427,10 +415,7 @@ export const api = {
     }),
 
   cancelSchedule: () =>
-    requestJson<ApiResult>('/api/schedule/cancel', {
-      method: 'POST',
-      body: JSON.stringify({}),
-    }),
+    requestJson<ApiResult>('/api/schedule/cancel', { method: 'POST', body: '{}' }),
 
   requestMacPermissions: (kind: 'accessibility' | 'screen' | 'all' = 'all') =>
     requestJson<ApiResult & { permissions?: MacPermissionsState }>('/api/macos/request_permissions', {
@@ -452,7 +437,7 @@ export const api = {
       body: JSON.stringify({ theme_mode: themeMode }),
     }),
 
-  // ---------------- HearthPilot 模型训练 / 效果评测 / 模型管理 ----------------
+  // ---------------- HearthPilot Training / Evaluation / Model Repository ----------------
   getTrainingOverview: () =>
     requestJson<TrainingOverviewResponse>('/api/training/overview', undefined, 15000),
 
@@ -462,10 +447,7 @@ export const api = {
   installTrainingCuda: (mirror: 'tuna' | 'ustc' | 'official' = 'tuna') =>
     requestJson<{ ok: boolean; status?: TrainingCudaUpgradeStatus; error?: string }>(
       '/api/training/cuda/install',
-      {
-        method: 'POST',
-        body: JSON.stringify({ mirror }),
-      },
+      { method: 'POST', body: JSON.stringify({ mirror }) },
       15000
     ),
 
@@ -484,7 +466,9 @@ export const api = {
 
   getTrainingLogs: (seq: number, streamId: string, signal: AbortSignal) =>
     requestJson<LogPage<TrainingLogLine>>(
-      `/api/training/logs?seq=${seq}&stream_id=${encodeURIComponent(streamId)}`, { signal }, 2500
+      `/api/training/logs?seq=${seq}&stream_id=${encodeURIComponent(streamId)}`,
+      { signal },
+      2500
     ),
 
   getTrainingJobs: (signal?: AbortSignal) =>
@@ -513,21 +497,15 @@ export const api = {
   validateTrainingDecks: (code: string, name = '', allowMultiple = false) =>
     requestJson<DeckValidationResponse>(
       '/api/training/deck/validate',
-      {
-        method: 'POST',
-        body: JSON.stringify({ code, name, allow_multiple: allowMultiple }),
-      },
+      { method: 'POST', body: JSON.stringify({ code, name, allow_multiple: allowMultiple }) },
       30000
     ),
 
   previewDeck: (params: { name?: string; code?: string }) =>
-    requestJson<{ ok: boolean; deck?: DecodedDeckDetail; error?: string }>(
-      '/api/training/deck/preview',
-      {
-        method: 'POST',
-        body: JSON.stringify(params),
-      }
-    ),
+    requestJson<{ ok: boolean; deck?: DecodedDeckDetail; error?: string }>('/api/training/deck/preview', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
 
   startTraining: (payload: {
     mode: 'online' | 'offline';
@@ -548,42 +526,22 @@ export const api = {
   }) =>
     requestJson<{ ok: boolean; training?: TrainingJobStatus; error?: string }>(
       '/api/training/start',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      },
+      { method: 'POST', body: JSON.stringify(payload) },
       25000
     ),
 
   pauseTraining: () =>
-    requestJson<{ ok: boolean; training: TrainingJobStatus }>(
-      '/api/training/pause',
-      {
-        method: 'POST',
-        body: '{}',
-      },
-      20000
-    ),
+    requestJson<{ ok: boolean; training: TrainingJobStatus }>('/api/training/pause', { method: 'POST', body: '{}' }, 20000),
 
   resumeTraining: (payload?: { run_id?: string; model_id?: string; extra_minutes?: number }) =>
     requestJson<{ ok: boolean; training?: TrainingJobStatus; error?: string }>(
       '/api/training/resume',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload || {}),
-      },
+      { method: 'POST', body: JSON.stringify(payload || {}) },
       25000
     ),
 
   stopTraining: () =>
-    requestJson<{ ok: boolean; training: TrainingJobStatus }>(
-      '/api/training/stop',
-      {
-        method: 'POST',
-        body: '{}',
-      },
-      10000
-    ),
+    requestJson<{ ok: boolean; training: TrainingJobStatus }>('/api/training/stop', { method: 'POST', body: '{}' }, 10000),
 
   getEvaluationStatus: (signal?: AbortSignal) =>
     requestJson<{ ok: boolean; evaluation: EvaluationJobStatus; models: ManagedModelItem[] }>(
@@ -610,30 +568,21 @@ export const api = {
   }) =>
     requestJson<{ ok: boolean; evaluation?: EvaluationJobStatus; error?: string }>(
       '/api/evaluation/start',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      },
+      { method: 'POST', body: JSON.stringify(payload) },
       20000
     ),
 
   startCurveBatch: (payload: { model_id: string; rounds?: number[] }) =>
     requestJson<{ ok: boolean; evaluation?: EvaluationJobStatus; error?: string }>(
       '/api/evaluation/curve_batch',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      },
+      { method: 'POST', body: JSON.stringify(payload) },
       20000
     ),
 
   stopEvaluation: () =>
     requestJson<{ ok: boolean; evaluation: EvaluationJobStatus }>(
       '/api/evaluation/stop',
-      {
-        method: 'POST',
-        body: '{}',
-      },
+      { method: 'POST', body: '{}' },
       10000
     ),
 
@@ -650,10 +599,7 @@ export const api = {
       model?: ManagedModelItem;
       models?: ManagedModelItem[];
       error?: string;
-    }>('/api/models/rename', {
-      method: 'POST',
-      body: JSON.stringify({ model_id: modelId, name }),
-    }),
+    }>('/api/models/rename', { method: 'POST', body: JSON.stringify({ model_id: modelId, name }) }),
 
   deleteModel: (modelId: string) =>
     requestJson<{
@@ -670,10 +616,7 @@ export const api = {
       active_model?: ManagedModelItem;
       models?: ManagedModelItem[];
       error?: string;
-    }>('/api/models/activate', {
-      method: 'POST',
-      body: JSON.stringify({ model_id: modelId }),
-    }),
+    }>('/api/models/activate', { method: 'POST', body: JSON.stringify({ model_id: modelId }) }),
 
   revertToOfficialModel: () =>
     requestJson<{
@@ -681,16 +624,10 @@ export const api = {
       active_model?: ManagedModelItem;
       models?: ManagedModelItem[];
       error?: string;
-    }>('/api/models/revert_official', {
-      method: 'POST',
-      body: '{}',
-    }),
+    }>('/api/models/revert_official', { method: 'POST', body: '{}' }),
 
   revealModelInFinder: (modelId: string) =>
-    requestJson<ApiResult>('/api/models/reveal', {
-      method: 'POST',
-      body: JSON.stringify({ model_id: modelId }),
-    }),
+    requestJson<ApiResult>('/api/models/reveal', { method: 'POST', body: JSON.stringify({ model_id: modelId }) }),
 
   importModelFile: async (
     file: File,
@@ -703,40 +640,48 @@ export const api = {
     message?: string;
     error?: string;
   }> => {
-    const base = baseUrl();
-    const qs = new URLSearchParams({
-      filename: file.name,
-      ...(customName.trim() ? { name: customName.trim() } : {}),
-    });
-    const buf = await file.arrayBuffer();
-    const res = await fetch(`${base}/api/models/import?${qs.toString()}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/octet-stream',
-      },
-      body: buf,
-    });
-    const text = await res.text();
-    try {
-      return (text ? JSON.parse(text) : {}) as {
-        ok: boolean;
-        kind?: 'weight' | 'backup';
-        model?: ManagedModelItem;
-        models?: ManagedModelItem[];
-        message?: string;
-        error?: string;
-      };
-    } catch {
-      return { ok: false, error: `导入响应解析失败 (${res.status})` };
+    // Prefer zero-copy native path inside Electron
+    const nativePath = typeof window !== 'undefined' ? window.hsDesktop?.getPathForFile?.(file) || '' : '';
+    if (nativePath) {
+      return requestJson(
+        '/api/models/import',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            filename: file.name,
+            name: customName.trim(),
+            file_path: nativePath,
+          }),
+        },
+        120000
+      );
     }
+    const buf = await file.arrayBuffer();
+    return requestJson(
+      '/api/models/import',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          filename: file.name,
+          name: customName.trim(),
+          content_base64: arrayBufferToBase64(buf),
+        }),
+      },
+      120000
+    );
   },
 
-  modelExportUrl: (modelId: string): string =>
-    `${baseUrl()}/api/models/export?id=${encodeURIComponent(modelId)}`,
+  exportModelFile: async (
+    modelId: string,
+    kind: 'weight' | 'backup'
+  ): Promise<{ ok: boolean; canceled?: boolean; savedPath?: string; message?: string; error?: string }> => {
+    if (typeof window !== 'undefined' && typeof window.hsDesktop?.exportModel === 'function') {
+      return window.hsDesktop.exportModel(modelId, kind);
+    }
+    return { ok: false, error: '当前环境不支持本地模型导出，请在桌面客户端中操作。' };
+  },
 
-  modelBackupUrl: (modelId: string): string =>
-    `${baseUrl()}/api/models/backup?id=${encodeURIComponent(modelId)}`,
-
+  // ---------------- Open SDK External Strategy Plugins ----------------
   getPlugins: () => requestJson<PluginsOverviewResponse>('/api/plugins'),
 
   mountLocalPluginDir: (path: string, activate = true) =>
@@ -746,20 +691,27 @@ export const api = {
     }),
 
   importPluginZip: async (file: File, activate = true): Promise<PluginsOverviewResponse> => {
-    const base = baseUrl();
-    const qs = new URLSearchParams({ filename: file.name, activate: activate ? '1' : '0' });
-    const buf = await file.arrayBuffer();
-    const res = await fetch(`${base}/api/plugins/import_zip?${qs.toString()}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: buf,
-    });
-    const text = await res.text();
-    try {
-      return (text ? JSON.parse(text) : { ok: false, plugins: [], builtin_rules: [] }) as PluginsOverviewResponse;
-    } catch {
-      return { ok: false, error: `导入插件响应解析失败 (${res.status})`, plugins: [], builtin_rules: [] };
+    const nativePath = typeof window !== 'undefined' ? window.hsDesktop?.getPathForFile?.(file) || '' : '';
+    if (nativePath) {
+      return requestJson<PluginsOverviewResponse>(
+        '/api/plugins/import_zip',
+        { method: 'POST', body: JSON.stringify({ filename: file.name, activate, file_path: nativePath }) },
+        60000
+      );
     }
+    const buf = await file.arrayBuffer();
+    return requestJson<PluginsOverviewResponse>(
+      '/api/plugins/import_zip',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          filename: file.name,
+          activate,
+          content_base64: arrayBufferToBase64(buf),
+        }),
+      },
+      60000
+    );
   },
 
   mountRemoteHttpPlugin: (payload: {
@@ -786,11 +738,5 @@ export const api = {
     requestJson<PluginsOverviewResponse>('/api/plugins/remove', {
       method: 'POST',
       body: JSON.stringify({ key, delete_files: deleteFiles }),
-    }),
-
-  saveMcpConfig: (patch: Partial<McpHostingState>) =>
-    requestJson<PluginsOverviewResponse>('/api/mcp/config', {
-      method: 'POST',
-      body: JSON.stringify(patch),
     }),
 };

@@ -104,8 +104,13 @@ def should_ignore_path(rel_path: str, ignore_patterns: list[str]) -> bool:
     return False
 
 
-def resolve_arriver_local_path(repo_root: Path, cfg: dict[str, Any], rel_path: str) -> Path:
-    """Resolve an upstream `hslegend-arriver` relative path to its migrated target path via `path_map`."""
+def resolve_arriver_local_path(repo_root: Path, cfg: dict[str, Any], rel_path: str) -> Optional[Path]:
+    """Resolve an upstream `hslegend-arriver` relative path to its migrated target path via `path_map`.
+
+    Returns `None` when `cfg["dir"]` is empty (no legacy `hslegend-arriver/` directory)
+    and the file has no `path_map` entry, so unmapped upstream files are never written
+    accidentally into the repository root.
+    """
     norm = rel_path.replace("\\", "/").lstrip("/")
     path_map = cfg.get("path_map") or {}
     if isinstance(path_map, dict):
@@ -121,7 +126,10 @@ def resolve_arriver_local_path(repo_root: Path, cfg: dict[str, Any], rel_path: s
         for prefix, target_prefix in prefixes:
             if norm.startswith(prefix):
                 return repo_root / (str(target_prefix) + norm[len(prefix):])
-    return repo_root / cfg.get("dir", "hslegend-arriver") / norm
+    base_dir = str(cfg.get("dir") or "").strip()
+    if not base_dir:
+        return None
+    return repo_root / base_dir / norm
 
 
 def _git_ls_remote_head(repo_url: str, branch: str) -> str | None:
@@ -252,6 +260,9 @@ def check_upstreams(
                         ignored.append(f"{status}:{check_p}")
                         continue
                     local_file = resolve_arriver_local_path(repo_root, cfg, check_p)
+                    if local_file is None:
+                        ignored.append(f"{status}:{check_p}")
+                        continue
                     base_bytes = _git_show_blob(bare, pinned, old_p) if status != "A" else None
                     local_bytes = local_file.read_bytes() if local_file.is_file() else None
                     if local_bytes == base_bytes:
@@ -282,10 +293,11 @@ def sync_arriver(
     repo_url = repo_url_override or cfg["repo"]
     branch = cfg.get("branch", "main")
     base_sha = cfg["commit"]
-    local_dir = repo_root / cfg.get("dir", "hslegend-arriver")
+    local_dir_rel = str(cfg.get("dir") or "").strip()
+    local_dir = (repo_root / local_dir_rel) if local_dir_rel else None
     ignore_pats = list(cfg.get("ignore_paths") or [])
 
-    if not local_dir.is_dir():
+    if not cfg.get("path_map") and (local_dir is None or not local_dir.is_dir()):
         raise FileNotFoundError(f"Local arriver directory not found: {local_dir}")
 
     summary: dict[str, Any] = {
@@ -320,13 +332,16 @@ def sync_arriver(
                 continue
 
             local_path = resolve_arriver_local_path(repo_root, cfg, target_rel)
+            if local_path is None:
+                summary["skipped_ignored"].append(f"{status}:{target_rel}")
+                continue
             base_bytes = _git_show_blob(bare, base_sha, old_p) if status != "A" else None
             target_bytes = _git_show_blob(bare, resolved_target, new_p) if status != "D" else None
 
             # Handle rename where old_path existed locally and matched base
             if status == "R" and old_p != new_p:
                 old_local = resolve_arriver_local_path(repo_root, cfg, old_p)
-                if old_local.is_file():
+                if old_local is not None and old_local.is_file():
                     old_local_bytes = old_local.read_bytes()
                     if not dry_run and not local_path.exists():
                         local_path.parent.mkdir(parents=True, exist_ok=True)
@@ -502,30 +517,33 @@ def arriver_diff(repo_root: Path, *, repo_url_override: str | None = None) -> di
             if line.strip() and not should_ignore_path(line.strip(), ignore_pats)
         }
 
-        for root, dirs, files in os.walk(local_dir):
-            rel_root = Path(root).relative_to(local_dir).as_posix()
-            dirs[:] = [
-                d
-                for d in dirs
-                if not should_ignore_path(
-                    f"{rel_root}/{d}" if rel_root != "." else d, ignore_pats
-                )
-            ]
-            for fname in files:
-                rel = f"{rel_root}/{fname}" if rel_root != "." else fname
-                if should_ignore_path(rel, ignore_pats):
-                    continue
-                local_bytes = (Path(root) / fname).read_bytes()
-                if rel not in upstream_files:
-                    added.append(rel)
-                else:
-                    real_local = resolve_arriver_local_path(repo_root, cfg, rel)
-                    eff_bytes = real_local.read_bytes() if real_local.is_file() else local_bytes
-                    base_bytes = _git_show_blob(bare, base_sha, rel)
-                    if eff_bytes == base_bytes:
-                        identical += 1
-                    else:
-                        modified.append(rel)
+        for rel in sorted(upstream_files):
+            real_local = resolve_arriver_local_path(repo_root, cfg, rel)
+            if real_local is None or not real_local.is_file():
+                continue
+            eff_bytes = real_local.read_bytes()
+            base_bytes = _git_show_blob(bare, base_sha, rel)
+            if eff_bytes == base_bytes:
+                identical += 1
+            else:
+                modified.append(rel)
+
+        if local_dir.is_dir() and str(cfg.get("dir") or "").strip():
+            for root, dirs, files in os.walk(local_dir):
+                rel_root = Path(root).relative_to(local_dir).as_posix()
+                dirs[:] = [
+                    d
+                    for d in dirs
+                    if not should_ignore_path(
+                        f"{rel_root}/{d}" if rel_root != "." else d, ignore_pats
+                    )
+                ]
+                for fname in files:
+                    rel = f"{rel_root}/{fname}" if rel_root != "." else fname
+                    if should_ignore_path(rel, ignore_pats):
+                        continue
+                    if rel not in upstream_files:
+                        added.append(rel)
 
     return {
         "ok": True,

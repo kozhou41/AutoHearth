@@ -4,16 +4,16 @@
     "HearthPilot": {
       "repo": "https://github.com/AmazingAmbudance/HearthPilot.git",
       "branch": "main",
-      "dir": "HearthPilot",
+      "dir": "packages/hshelm-sim-pilot/vendor/HearthPilot",
       "mode": "submodule",
       "commit": "f41724321d590a845d2ec5fd2947a273582f3d6f",
       "patches_dir": "patches/HearthPilot",
-      "notes": "Pure git submodule. Keep working tree clean; store any future local patches as numbered *.patch files in patches/HearthPilot/."
+      "notes": "Pure git submodule nested inside AGPL-3.0 package hshelm-sim-pilot. Keep working tree clean; store any future local patches in patches/HearthPilot/."
     },
     "hslegend-arriver": {
       "repo": "https://gitee.com/donaldyip/hslegend-arriver.git",
       "branch": "main",
-      "dir": "hslegend-arriver",
+      "dir": "",
       "mode": "three-way-merge",
       "commit": "f55b499fbb3a24369687928d6eade389d87819e7",
       "tag": "v2026.12.14",
@@ -45,8 +45,12 @@
         "hs_restart.py": "packages/hshelm-operator/src/hshelm_operator/guardian/hs_restart.py",
         "memory_watch.py": "packages/hshelm-operator/src/hshelm_operator/guardian/memory_watch.py",
         "selfcheck.py": "packages/hshelm-operator/src/hshelm_operator/guardian/selfcheck.py",
-        "mcp_server.py": "packages/hshelm-operator/src/hshelm_operator/mcp/hsctl_mcp.py",
         "hsctl.py": "packages/hshelm-operator/src/hshelm_operator/hsctl_cli.py",
+        "action_feed.py": "packages/hshelm-operator/src/hshelm_operator/telemetry/action_feed.py",
+        "battle_record.py": "packages/hshelm-operator/src/hshelm_operator/telemetry/battle_record.py",
+        "cards.json": "packages/hshelm-operator/src/hshelm_operator/assets/cards.json",
+        "rules/card_rules.json": "packages/hshelm-operator/src/hshelm_operator/assets/card_rules.json",
+        "assets/ui_templates/": "packages/hshelm-operator/src/hshelm_operator/assets/ui_templates/",
         "src/recommendation_config.py": "packages/hshelm-operator/src/hshelm_operator/actuator/recommendation_config.py",
         "src/recommendation_models.py": "packages/hshelm-operator/src/hshelm_operator/actuator/recommendation_models.py",
         "fsm_runtime/": "packages/hshelm-operator/src/hshelm_operator/actuator/fsm_runtime/",
@@ -69,18 +73,28 @@
         "tools",
         "search",
         "web",
+        "web_ui.py",
+        "web_runtime",
+        "main.py",
+        "_srcpath.py",
+        "mcp_server.py",
+        "feedback.py",
+        "script_logs.py",
         "overlay_qt.py",
         "setup_bootstrap.py",
         "update_check.py",
         "update_installer.py",
         "pyproject.toml",
         "uv.lock",
+        "requirements.txt",
+        "CHANGELOG.md",
+        "env.example.json",
         "README.md",
         "LICENSE",
         "*.bat",
         "*.spec"
       ],
-      "notes": "Tracked inside main repository with path_map routing 3-way merges (git merge-file) directly onto migrated files in packages/hshelm-* while preserving compatibility shims in hslegend-arriver/."
+      "notes": "hslegend-arriver/ directory removed; path_map routes 3-way merges (git merge-file) directly onto packages/hshelm-operator, hshelm-strategies, and hshelm-sim-pilot."
     }
   }
 }

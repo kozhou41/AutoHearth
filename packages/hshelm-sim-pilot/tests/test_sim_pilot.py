@@ -13,30 +13,29 @@ from hshelm_sim_pilot import (
 
 
 def test_workspace_roots_and_hardware_probe():
-    proj, arriver, pilot = resolve_workspace_roots()
+    proj, runtime_root, pilot = resolve_workspace_roots()
     assert proj.is_dir()
-    assert arriver.is_dir()
+    assert runtime_root.is_dir()
     assert pilot.is_dir()
+    assert pilot == proj / "packages" / "hshelm-sim-pilot" / "vendor" / "HearthPilot"
 
     hw = probe_hardware_acceleration()
     assert hw.recommended_device in ("cuda", "mps", "cpu")
     assert hw.platform in ("darwin", "windows", "linux")
 
 
-def test_legacy_hearthpilot_shims_alias_canonical_modules():
+def test_canonical_sim_pilot_modules_import_cleanly():
+    import hshelm_sim_pilot.advisor as canonical_advisor
     import hshelm_sim_pilot.deck_utils as canonical_deck
     import hshelm_sim_pilot.planner as canonical_planner
     import hshelm_sim_pilot.training_service as canonical_ts
     import hshelm_sim_pilot.training_worker as canonical_tw
-    import hslegend.adapters.hearthpilot.deck_utils as legacy_deck
-    import hslegend.adapters.hearthpilot.planner as legacy_planner
-    import hslegend.adapters.hearthpilot.training_service as legacy_ts
-    import hslegend.adapters.hearthpilot.training_worker as legacy_tw
 
-    assert legacy_planner is canonical_planner
-    assert legacy_deck is canonical_deck
-    assert legacy_ts is canonical_ts
-    assert legacy_tw is canonical_tw
+    assert hasattr(canonical_planner, "HearthPilotPlanner")
+    assert hasattr(canonical_advisor, "ReadOnlyAdvisor")
+    assert hasattr(canonical_deck, "preview_builtin_or_custom_deck")
+    assert hasattr(canonical_ts, "HearthPilotTrainingService")
+    assert hasattr(canonical_tw, "main")
 
 
 def test_dll_guard_detects_source_change_and_triggers_rebuild(tmp_path: Path):

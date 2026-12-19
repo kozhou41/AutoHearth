@@ -12,7 +12,7 @@ import time
 import uuid
 
 from hshelm_operator.core.adapters.legacy.evidence import FrameEvidence
-from src.capture.desktop_capture import (
+from hshelm_operator.viewport.capture.desktop_capture import (
     CaptureEnvironmentError,
     _default_process_checker,
     _default_window_reader,

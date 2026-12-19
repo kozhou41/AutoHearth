@@ -81,11 +81,11 @@ def _load_card_catalog() -> tuple[dict[int, dict[str, Any]], dict[str, dict[str,
             except Exception:
                 pass
 
-        cards_file = (
-            ARRIVER_ROOT / "cards.json"
-            if (ARRIVER_ROOT / "cards.json").is_file()
-            else PROJECT_ROOT / "cards.json"
-        )
+        from hshelm_operator.paths import resolve_cards_json_path
+
+        cards_file = resolve_cards_json_path()
+        if not cards_file.is_file():
+            cards_file = ARRIVER_ROOT / "cards.json" if (ARRIVER_ROOT / "cards.json").is_file() else PROJECT_ROOT / "cards.json"
         if cards_file.is_file():
             try:
                 raw_cards = json.loads(cards_file.read_text(encoding="utf-8"))

@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const themeArg = (process.argv || []).find((a) => a.startsWith('--hs-theme-mode='));
 const initialThemeMode = themeArg ? themeArg.slice('--hs-theme-mode='.length) : '';
@@ -28,6 +28,19 @@ contextBridge.exposeInMainWorld('hsDesktop', isOverlay ? {
   saveThemeMode: (mode, isDark) => {
     ipcRenderer.send('hs:save-theme-mode', String(mode || 'dark'), Boolean(isDark));
   },
+  rpcInvoke: (req) => ipcRenderer.invoke('hs:rpc', req),
+  getPathForFile: (file) => {
+    try {
+      return webUtils && typeof webUtils.getPathForFile === 'function'
+        ? String(webUtils.getPathForFile(file) || '')
+        : '';
+    } catch {
+      return '';
+    }
+  },
+  pickDirectory: (title) => ipcRenderer.invoke('hs:pick-directory', String(title || '')),
+  exportModel: (modelId, kind) =>
+    ipcRenderer.invoke('hs:export-model', String(modelId || ''), String(kind || 'weight')),
   probeEnv: () => ipcRenderer.invoke('hs:env-probe'),
   installEnv: (mirror, boxOnly) => ipcRenderer.invoke('hs:env-install', String(mirror || 'tuna'), boxOnly === true),
   enterCockpit: (destination) => ipcRenderer.invoke('hs:enter-cockpit', destination),

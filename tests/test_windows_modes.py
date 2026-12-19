@@ -1,12 +1,16 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import config
-import FSM_action as fsm
-import web_ui
-from src.box_api.devtools import is_box_page
-from src.box_api.dom_capture import DomOnlyCapture
-from src.box_api.reader import BoxApiRecommendationReader
+from engine import automation, resident, settings, state
+from hshelm_operator.actuator import click_driver as click
+from hshelm_operator.actuator import fsm_action as fsm
+from hshelm_operator.actuator.fsm_runtime import ocr_probes
+from hshelm_operator.perception import config, log_state
+from hshelm_operator.viewport import display_mapping, screen_regions
+from hshelm_strategies.hsbox.box_api import health, launcher
+from hshelm_strategies.hsbox.box_api.devtools import is_box_page
+from hshelm_strategies.hsbox.box_api.dom_capture import DomOnlyCapture
+from hshelm_strategies.hsbox.box_api.reader import BoxApiRecommendationReader
 
 
 def test_box_strategy_is_windows_only(monkeypatch, tmp_path):
@@ -74,12 +78,10 @@ def test_box_cdp_only_accepts_local_approved_targets():
 
 
 def test_box_preflight_blocks_hung_box(monkeypatch):
-    from src.box_api import health
-
-    monkeypatch.setattr(web_ui, "uses_box_ai", lambda: True)
-    monkeypatch.setattr(web_ui.CTRL, "advisor", None)
+    monkeypatch.setattr(config, "uses_box_ai", lambda: True)
+    monkeypatch.setattr(state.CTRL, "advisor", None)
     monkeypatch.setattr(health, "box_health", lambda **_: "hung")
-    ok, reason = web_ui._start_automation()
+    ok, reason = automation.start_automation()
     assert not ok
     assert "盒子无响应" in reason
 
@@ -121,8 +123,6 @@ def test_env_install_manager_skips_probe_while_running_and_caches(monkeypatch, t
 
 
 def test_box_launcher_supports_ocr_and_dom_modes():
-    from src.box_api import launcher
-
     spawned = []
     # OCR mode launches HSAng.exe without --remote-debugging-port when not running
     res_ocr = launcher.launch_box_for_mode(
@@ -158,9 +158,7 @@ def test_box_launcher_supports_ocr_and_dom_modes():
 
 
 def test_api_launch_box_routes_to_launcher_on_windows(monkeypatch):
-    from src.box_api import launcher
-
-    monkeypatch.setattr(web_ui.sys, "platform", "win32")
+    monkeypatch.setattr(settings.sys, "platform", "win32")
     monkeypatch.setattr(
         launcher,
         "launch_box_for_mode",
@@ -171,15 +169,13 @@ def test_api_launch_box_routes_to_launcher_on_windows(monkeypatch):
         "box_runtime_status",
         lambda **kw: {"running": True, "cdp_ready": True, "port": kw["port"], "exe_path": r"C:\炉石传说盒子\HSAng.exe"},
     )
-    res = web_ui.api_launch_box({"mode": "dom"})
+    res = settings.api_launch_box({"mode": "dom"})
     assert res["ok"] is True
     assert "mode=dom" in res["message"]
     assert res["box_status"]["cdp_ready"] is True
 
 
 def test_hero_card_in_hand_reads_zone_position_tag():
-    import log_state
-
     ls = log_state.LogState()
     hero_card = log_state.CardEntity("CATA_190h")
     hero_card.set_tag("CARDTYPE", "HERO")
@@ -205,9 +201,6 @@ def test_hero_card_in_hand_reads_zone_position_tag():
 
 
 def test_hearthpilot_tasklist_turn_ready_requires_visual_step_ready():
-    from types import SimpleNamespace
-    from fsm_runtime import ocr_probes
-
     synced = []
 
     class _Tracker:
@@ -243,9 +236,6 @@ def test_hearthpilot_tasklist_turn_ready_requires_visual_step_ready():
 
 
 def test_side_point_maps_client_coords_to_screen_before_hit_test(monkeypatch):
-    import click
-    import display_mapping
-
     mapping = display_mapping.DisplayMapping(
         hwnd=42, client=(0, 0, 1920, 1080), screen_left=960, screen_top=557
     )
@@ -262,16 +252,14 @@ def test_side_point_maps_client_coords_to_screen_before_hit_test(monkeypatch):
 
 
 def test_resident_ensure_box_ready_auto_restarts_missing_box_in_dom_mode(monkeypatch):
-    from src.box_api import health, launcher
-
-    monkeypatch.setattr(web_ui.sys, "platform", "win32")
-    monkeypatch.setattr(web_ui, "uses_box_ai", lambda *a, **kw: True)
+    monkeypatch.setattr(resident.sys, "platform", "win32")
+    monkeypatch.setattr(config, "uses_box_ai", lambda *a, **kw: True)
     monkeypatch.setattr(
-        web_ui,
+        config,
         "box_dom_settings",
         lambda: {"enabled": True, "port": 9222, "exe_path": r"C:\炉石传说盒子\HSAng.exe"},
     )
-    monkeypatch.setattr(web_ui, "_resident_stop_reason", lambda: None)
+    monkeypatch.setattr(resident, "stop_reason", lambda: None)
 
     state_seq = iter(["missing", "running"])
     cdp_seq = iter([False, True])
@@ -292,7 +280,7 @@ def test_resident_ensure_box_ready_auto_restarts_missing_box_in_dom_mode(monkeyp
         )[1],
     )
 
-    ok, err = web_ui._resident_ensure_box_ready()
+    ok, err = resident.ensure_box_ready()
     assert ok is True
     assert err == ""
     assert len(launched) == 1
@@ -304,7 +292,6 @@ def test_resident_ensure_box_ready_auto_restarts_missing_box_in_dom_mode(monkeyp
 def test_panel_detector_detects_dark_red_box_header_and_rejects_flat():
     import numpy as np
     from PIL import Image
-    import screen_regions
 
     # Synthetic dark-red header (RGB 78, 42, 44) with white text strokes for pixel std >= 8
     arr = np.zeros((160, 195, 3), dtype=np.uint8)
@@ -320,8 +307,6 @@ def test_panel_detector_detects_dark_red_box_header_and_rejects_flat():
 
 
 def test_launch_box_for_mode_ocr_force_restarts_existing_process():
-    from src.box_api import launcher
-
     terminated = []
     spawned = []
     procs_state = [SimpleNamespace(pid=1234)]

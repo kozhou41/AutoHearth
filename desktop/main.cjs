@@ -14,8 +14,9 @@ const {
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const http = require('http');
+const crypto = require('crypto');
 const { spawn, execFileSync } = require('child_process');
+const { RpcBridge } = require('./rpc-bridge.cjs');
 const { bindMatchOverlay } = require('./match-overlay.cjs');
 const {
   isWindowsStorePythonAlias,
@@ -80,18 +81,16 @@ function maybeElevateWindowsOnStartup() {
   return relaunchElevatedWindows();
 }
 
-// Ensure Clash / Surge / V2Ray / Windows & macOS system proxies never hijack 127.0.0.1 backend traffic
-app.commandLine.appendSwitch('proxy-bypass-list', '<local>;127.0.0.1;localhost;[::1]');
-
+const rpcBridge = new RpcBridge();
 let mainWindow = null;
-let backendProc = null;
-let backendManaged = false; // True when spawned by Electron OR adopted from projectRoot/log/ui_port.txt
-let activeBackendInfo = null; // { url, port, token, pid, projectRoot, isProcessGroup }
+let appTray = null;
+let activeProjectRoot = null;
 let isQuitting = false;
 let shutdownInProgress = false;
 let envProbeInFlight = null;
 let envInstallInFlight = false;
 let lastEnvProbeResult = null;
+let forceResetPromise = null;
 
 function readJsonSafe(filePath) {
   try {
@@ -113,57 +112,37 @@ function isPidAlive(pid) {
   }
 }
 
-function resolveArriverDirName(dir) {
-  if (fs.existsSync(path.join(dir, 'hslegend-arriver', 'web_ui.py'))) return 'hslegend-arriver';
-  if (fs.existsSync(path.join(dir, 'arriver', 'web_ui.py'))) return 'arriver';
-  if (fs.existsSync(path.join(dir, 'hslegend-arriver'))) return 'hslegend-arriver';
-  if (fs.existsSync(path.join(dir, 'arriver'))) return 'arriver';
-  return '';
+function resolveRpcScriptRel(projectRoot) {
+  if (fs.existsSync(path.join(projectRoot, 'desktop', 'engine', 'rpc_server.py'))) {
+    return path.join('desktop', 'engine', 'rpc_server.py');
+  }
+  return path.join('engine', 'rpc_server.py');
 }
 
-function resolvePilotDirName(dir) {
-  if (fs.existsSync(path.join(dir, 'HearthPilot'))) return 'HearthPilot';
-  if (fs.existsSync(path.join(dir, 'hearthpilot'))) return 'hearthpilot';
-  return 'HearthPilot';
+function resolvePilotDirRel(projectRoot) {
+  const vendorRel = path.join('packages', 'hshelm-sim-pilot', 'vendor', 'HearthPilot');
+  if (fs.existsSync(path.join(projectRoot, vendorRel))) return vendorRel;
+  if (fs.existsSync(path.join(projectRoot, 'HearthPilot'))) return 'HearthPilot';
+  if (fs.existsSync(path.join(projectRoot, 'hearthpilot'))) return 'hearthpilot';
+  return vendorRel;
 }
 
 function isValidProjectRoot(dir) {
   if (!dir || typeof dir !== 'string') return false;
   try {
     return (
-      fs.existsSync(path.join(dir, 'hslegend-arriver', 'web_ui.py')) ||
-      fs.existsSync(path.join(dir, 'arriver', 'web_ui.py')) ||
-      fs.existsSync(path.join(dir, 'web_ui.py'))
+      fs.existsSync(path.join(dir, 'desktop', 'engine', 'rpc_server.py')) ||
+      fs.existsSync(path.join(dir, 'engine', 'rpc_server.py'))
     );
   } catch {
     return false;
   }
 }
 
-function resolveWebUiScriptRel(projectRoot) {
-  const arrDir = resolveArriverDirName(projectRoot);
-  if (arrDir && fs.existsSync(path.join(projectRoot, arrDir, 'web_ui.py'))) {
-    return path.join(arrDir, 'web_ui.py');
-  }
-  return 'web_ui.py';
-}
-
 function resolveBootstrapScriptRel(projectRoot) {
   return fs.existsSync(path.join(projectRoot, 'scripts', 'env_bootstrap.py'))
     ? path.join('scripts', 'env_bootstrap.py')
     : 'env_bootstrap.py';
-}
-
-function resolvePortFilePath(projectRoot) {
-  const arrDir = resolveArriverDirName(projectRoot);
-  if (arrDir) {
-    const arriverPort = path.join(projectRoot, arrDir, 'log', 'ui_port.txt');
-    if (fs.existsSync(arriverPort)) return arriverPort;
-    const rootPort = path.join(projectRoot, 'log', 'ui_port.txt');
-    if (fs.existsSync(rootPort)) return rootPort;
-    return arriverPort;
-  }
-  return path.join(projectRoot, 'log', 'ui_port.txt');
 }
 
 function getUserLocatorPath() {
@@ -180,16 +159,9 @@ function readSavedThemeMode(projectRoot) {
     return prefs.themeMode;
   }
   if (projectRoot) {
-    const uiCfgCandidates = [
-      path.join(projectRoot, 'hslegend-arriver', 'ui_config.json'),
-      path.join(projectRoot, 'arriver', 'ui_config.json'),
-      path.join(projectRoot, 'ui_config.json'),
-    ];
-    for (const p of uiCfgCandidates) {
-      const cfg = readJsonSafe(p);
-      if (cfg && ['light', 'dark', 'system'].includes(cfg.theme_mode)) {
-        return cfg.theme_mode;
-      }
+    const cfg = readJsonSafe(path.join(projectRoot, 'ui_config.json'));
+    if (cfg && ['light', 'dark', 'system'].includes(cfg.theme_mode)) {
+      return cfg.theme_mode;
     }
   }
   return 'dark';
@@ -209,10 +181,7 @@ function persistThemeModeDisk(mode, projectRoot) {
     // ignore
   }
   if (projectRoot) {
-    const arrDir = resolveArriverDirName(projectRoot);
-    const uiCfgPath = arrDir
-      ? path.join(projectRoot, arrDir, 'ui_config.json')
-      : path.join(projectRoot, 'ui_config.json');
+    const uiCfgPath = path.join(projectRoot, 'ui_config.json');
     try {
       const existing = readJsonSafe(uiCfgPath) || {};
       if (existing.theme_mode !== norm) {
@@ -242,13 +211,16 @@ function resolveBundledReactIndex(projectRoot) {
   return path.join(__dirname, 'splash.html');
 }
 
+async function loadCockpitView(projectRoot, hash = '') {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const indexHtml = resolveBundledReactIndex(projectRoot);
+  await mainWindow.loadFile(indexHtml, hash ? { hash } : undefined);
+}
+
 async function openReactSetupView(projectRoot, autoStart = false) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const currentUrl = mainWindow.webContents.getURL() || '';
-  if (
-    !autoStart &&
-    (currentUrl.startsWith('http://127.0.0.1:') || currentUrl.includes('index.html'))
-  ) {
+  if (!autoStart && currentUrl.includes('index.html')) {
     try {
       await mainWindow.webContents.executeJavaScript(
         "window.dispatchEvent(new Event('hs-open-setup'));"
@@ -258,10 +230,58 @@ async function openReactSetupView(projectRoot, autoStart = false) {
       // fallback to loadFile below
     }
   }
-  const indexHtml = resolveBundledReactIndex(projectRoot);
-  await mainWindow.loadFile(indexHtml, {
-    hash: autoStart ? 'setup=1&auto=1' : 'setup=1',
-  });
+  await loadCockpitView(projectRoot, autoStart ? 'setup=1&auto=1' : 'setup=1');
+}
+
+function migrateLegacyWorkspaceUserData(targetDir, seedPilotRel) {
+  // 1) Migrate legacy v1.2/v1.3 `hslegend-arriver/` or `arriver/` user data up to runtime-workspace root
+  for (const legacyName of ['hslegend-arriver', 'arriver']) {
+    const legacyDir = path.join(targetDir, legacyName);
+    if (!fs.existsSync(legacyDir)) continue;
+    for (const userItem of ['ui_config.json', 'cumulative_stats.json', 'ui_log_last.txt', 'logs', 'log', 'plugins']) {
+      const oldPath = path.join(legacyDir, userItem);
+      const newPath = path.join(targetDir, userItem);
+      if (fs.existsSync(oldPath) && !fs.existsSync(newPath)) {
+        try {
+          fs.cpSync(oldPath, newPath, { recursive: true });
+        } catch {
+          // best-effort user data migration
+        }
+      }
+    }
+    try {
+      fs.rmSync(legacyDir, { recursive: true, force: true });
+    } catch {
+      // ignore if temporarily locked
+    }
+  }
+
+  // 2) Migrate legacy top-level `HearthPilot/checkpoints/*.pt` into `packages/hshelm-sim-pilot/vendor/HearthPilot/checkpoints/`
+  const newPilotDir = path.join(targetDir, seedPilotRel);
+  for (const legacyPilotName of ['HearthPilot', 'hearthpilot']) {
+    const oldPilot = path.join(targetDir, legacyPilotName);
+    if (!fs.existsSync(oldPilot) || path.resolve(oldPilot) === path.resolve(newPilotDir)) continue;
+    const oldCkpt = path.join(oldPilot, 'checkpoints');
+    const newCkpt = path.join(newPilotDir, 'checkpoints');
+    if (fs.existsSync(oldCkpt)) {
+      try {
+        fs.mkdirSync(newCkpt, { recursive: true });
+        for (const f of fs.readdirSync(oldCkpt)) {
+          if (!f.endsWith('.pt')) continue;
+          const src = path.join(oldCkpt, f);
+          const dst = path.join(newCkpt, f);
+          if (!fs.existsSync(dst)) fs.copyFileSync(src, dst);
+        }
+      } catch {
+        // best-effort checkpoint preservation
+      }
+    }
+    try {
+      fs.rmSync(oldPilot, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function ensureSeededRuntimeWorkspace(seedDir) {
@@ -269,21 +289,19 @@ function ensureSeededRuntimeWorkspace(seedDir) {
   const targetDir = path.join(app.getPath('userData'), 'runtime-workspace');
   const markerPath = path.join(targetDir, '.seed-meta.json');
   const currentVersion = String(app.getVersion() || '0.0.0');
-  const seedArrDir = resolveArriverDirName(seedDir) || 'hslegend-arriver';
-  const seedPilotDir = resolvePilotDirName(seedDir);
-  const pilotSrcPath = path.join(seedDir, seedPilotDir, 'exp', 'AutoStoneAdvisor.cs');
+  const seedPilotRel = resolvePilotDirRel(seedDir);
+  const pilotSrcPath = path.join(seedDir, seedPilotRel, 'exp', 'AutoStoneAdvisor.cs');
   const pilotStamp = (() => {
     try {
-      const crypto = require('crypto');
       const buf = fs.readFileSync(pilotSrcPath);
       return crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
     } catch {
       return '0';
     }
   })();
+
   const seedStat = (() => {
     try {
-      const st = fs.statSync(path.join(seedDir, seedArrDir, 'web_ui.py'));
       const feIndex = path.join(seedDir, 'frontend', 'dist', 'index.html');
       const feMtime = fs.existsSync(feIndex) ? Math.trunc(fs.statSync(feIndex).mtimeMs) : 0;
       const bootFile = path.join(seedDir, 'scripts', 'env_bootstrap.py');
@@ -291,13 +309,14 @@ function ensureSeededRuntimeWorkspace(seedDir) {
         ? `${fs.statSync(bootFile).size}:${Math.trunc(fs.statSync(bootFile).mtimeMs)}`
         : '0';
       const coreStamp = [
-        `${seedArrDir}/web_ui.py`,
-        `${seedArrDir}/web_runtime/resident.py`,
+        'desktop/engine/rpc_server.py',
+        'desktop/engine/automation.py',
+        'desktop/engine/resident.py',
+        'desktop/engine/system.py',
         'packages/hshelm-protocol/src/hshelm_protocol/models.py',
         'packages/hshelm-operator/src/hshelm_operator/actuator/fsm_action.py',
         'packages/hshelm-operator/src/hshelm_operator/perception/config.py',
         'packages/hshelm-operator/src/hshelm_operator/runtime/runners.py',
-        'packages/hshelm-operator/src/hshelm_operator/mcp/gateway.py',
         'packages/hshelm-strategies/src/hshelm_strategies/hsbox/box_api/launcher.py',
         'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/planner.py',
         'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/training_service.py',
@@ -310,7 +329,7 @@ function ensureSeededRuntimeWorkspace(seedDir) {
           return `${s.size}:${Math.trunc(s.mtimeMs)}`;
         })
         .join(',');
-      return `${currentVersion}:${seedArrDir}:${seedPilotDir}:${Math.trunc(st.mtimeMs)}:${feMtime}:${pilotStamp}:${bootStamp}:${coreStamp}`;
+      return `${currentVersion}:${seedPilotRel}:${feMtime}:${pilotStamp}:${bootStamp}:${coreStamp}`;
     } catch {
       return currentVersion;
     }
@@ -330,38 +349,15 @@ function ensureSeededRuntimeWorkspace(seedDir) {
 
   try {
     fs.mkdirSync(targetDir, { recursive: true });
-    // Migrate legacy v1.2.x/v1.3.0 `arriver/` user config & logs into `hslegend-arriver/`
-    const legacyArriverDir = path.join(targetDir, 'arriver');
-    const newArriverDir = path.join(targetDir, 'hslegend-arriver');
-    if (seedArrDir === 'hslegend-arriver' && fs.existsSync(legacyArriverDir)) {
-      fs.mkdirSync(newArriverDir, { recursive: true });
-      for (const userItem of ['ui_config.json', 'cumulative_stats.json', 'ui_log_last.txt', 'logs', 'log']) {
-        const oldPath = path.join(legacyArriverDir, userItem);
-        const newPath = path.join(newArriverDir, userItem);
-        if (fs.existsSync(oldPath) && !fs.existsSync(newPath)) {
-          try {
-            fs.cpSync(oldPath, newPath, { recursive: true });
-          } catch {
-            // best-effort user data migration
-          }
-        }
-      }
-      try {
-        fs.rmSync(legacyArriverDir, { recursive: true, force: true });
-      } catch {
-        // ignore cleanup failure if files are temporarily locked
-      }
-    }
-    // Clear stale hashed Vite frontend bundle before copying fresh frontend/dist
+    migrateLegacyWorkspaceUserData(targetDir, seedPilotRel);
+
     if (seedHasFrontend) {
       fs.rmSync(path.join(targetDir, 'frontend', 'dist'), { recursive: true, force: true });
     }
-    // If upstream HearthPilot C# sources changed, invalidate old compiled Experiment.dll so bootstrap rebuilds it
     if (existingMeta && existingMeta.pilotStamp && existingMeta.pilotStamp !== pilotStamp) {
-      fs.rmSync(path.join(targetDir, seedPilotDir, 'exp', 'bin'), { recursive: true, force: true });
+      fs.rmSync(path.join(targetDir, seedPilotRel, 'exp', 'bin'), { recursive: true, force: true });
     }
-    // Copy pristine source files from read-only app bundle into writable userData workspace
-    // without clobbering user .venv, checkpoints/*.pt, ui_config.json, logs, or compiled bins.
+
     const preserveNames = new Set([
       '.venv',
       'logs',
@@ -416,7 +412,6 @@ async function resolveProjectRoot(forcePrompt = false) {
     const userLoc = readJsonSafe(getUserLocatorPath());
     if (userLoc && userLoc.projectRoot) candidates.push(userLoc.projectRoot);
 
-    // When running from source (`pnpm --dir desktop start`), prefer the parent checkout directly
     if (!app.isPackaged) {
       candidates.push(path.resolve(__dirname, '..'));
     }
@@ -425,7 +420,6 @@ async function resolveProjectRoot(forcePrompt = false) {
       if (isValidProjectRoot(c)) return c;
     }
 
-    // For packaged GitHub Release builds, sync bundled read-only Resources/backend into writable userData
     if (process.resourcesPath) {
       const bundledSeed = path.join(process.resourcesPath, 'backend');
       if (isValidProjectRoot(bundledSeed)) {
@@ -441,7 +435,6 @@ async function resolveProjectRoot(forcePrompt = false) {
         path.resolve(process.resourcesPath, '..')
       );
     }
-
     if (process.env.PORTABLE_EXECUTABLE_DIR) {
       fallbackCandidates.push(
         process.env.PORTABLE_EXECUTABLE_DIR,
@@ -449,7 +442,6 @@ async function resolveProjectRoot(forcePrompt = false) {
         path.resolve(process.env.PORTABLE_EXECUTABLE_DIR, '..')
       );
     }
-
     const bundledLoc = readJsonSafe(path.join(__dirname, 'backend-locator.json'));
     if (bundledLoc && bundledLoc.projectRoot) fallbackCandidates.push(bundledLoc.projectRoot);
 
@@ -468,12 +460,7 @@ async function resolveProjectRoot(forcePrompt = false) {
           path.join(process.env.LOCALAPPDATA, 'hs-mac-pilot')
         );
       }
-      fallbackCandidates.push(
-        'C:\\HearthStoneHelm',
-        'D:\\HearthStoneHelm',
-        'C:\\hs-mac-pilot',
-        'D:\\hs-mac-pilot'
-      );
+      fallbackCandidates.push('C:\\HearthStoneHelm', 'D:\\HearthStoneHelm', 'C:\\hs-mac-pilot', 'D:\\hs-mac-pilot');
     }
 
     for (const c of fallbackCandidates) {
@@ -482,146 +469,32 @@ async function resolveProjectRoot(forcePrompt = false) {
   }
 
   const res = await dialog.showOpenDialog({
-    title: '定位 HearthStoneHelm 核心引擎目录（包含 hslegend-arriver 与 HearthPilot）',
+    title: '定位 HearthStoneHelm 项目根目录（包含 desktop/engine 与 packages）',
     properties: ['openDirectory'],
-    message: '请选择包含 hslegend-arriver/ 与 HearthPilot/ 的项目根目录（仅需首次指定一次）',
+    message: '请选择包含 desktop/engine/ 与 packages/ 的项目根目录（仅需首次指定一次）',
   });
 
   if (!res.canceled && res.filePaths && res.filePaths[0]) {
     const chosen = res.filePaths[0];
     if (isValidProjectRoot(chosen)) {
       fs.mkdirSync(path.dirname(getUserLocatorPath()), { recursive: true });
-      fs.writeFileSync(
-        getUserLocatorPath(),
-        JSON.stringify({ projectRoot: chosen }, null, 2),
-        'utf8'
-      );
+      fs.writeFileSync(getUserLocatorPath(), JSON.stringify({ projectRoot: chosen }, null, 2), 'utf8');
       return chosen;
     }
-    await dialog.showErrorBox(
-      '目录无效',
-      `所选目录中未找到 hslegend-arriver/web_ui.py：\n${chosen}`
-    );
+    await dialog.showErrorBox('目录无效', `所选目录中未找到 desktop/engine/rpc_server.py：\n${chosen}`);
   }
   return null;
 }
 
-function httpGetJson(url, timeoutMs = 800) {
-  return new Promise((resolve) => {
-    try {
-      const req = http.get(url, { timeout: timeoutMs }, (res) => {
-        if (res.statusCode !== 200) {
-          res.resume();
-          return resolve(null);
-        }
-        let raw = '';
-        res.setEncoding('utf8');
-        res.on('data', (chunk) => {
-          raw += chunk;
-        });
-        res.on('end', () => {
-          try {
-            resolve(JSON.parse(raw));
-          } catch {
-            resolve(null);
-          }
-        });
-      });
-      req.on('timeout', () => {
-        req.destroy();
-        resolve(null);
-      });
-      req.on('error', () => resolve(null));
-    } catch {
-      resolve(null);
-    }
-  });
-}
-
-function httpPostJson(url, payload, timeoutMs = 1500) {
-  return new Promise((resolve) => {
-    try {
-      const body = Buffer.from(JSON.stringify(payload || {}), 'utf8');
-      const u = new URL(url);
-      const req = http.request(
-        {
-          hostname: u.hostname,
-          port: u.port,
-          path: u.pathname,
-          method: 'POST',
-          timeout: timeoutMs,
-          headers: {
-            'Content-Type': 'application/json',
-            'Content-Length': body.length,
-          },
-        },
-        (res) => {
-          res.resume();
-          resolve(res.statusCode === 200);
-        }
-      );
-      req.on('timeout', () => {
-        req.destroy();
-        resolve(false);
-      });
-      req.on('error', () => resolve(false));
-      req.write(body);
-      req.end();
-    } catch {
-      resolve(false);
-    }
-  });
-}
-
-async function probeExistingBackend(projectRoot) {
-  const portFile = resolvePortFilePath(projectRoot);
-  const meta = readJsonSafe(portFile);
-  if (meta && meta.url) {
-    const ver = await httpGetJson(`${meta.url}/api/version`, 700);
-    if (ver && (!IS_WIN || ver.name === 'HearthStoneHelm')) {
-      return {
-        url: meta.url,
-        port: meta.port,
-        token: meta.token || '',
-        pid: Number(meta.pid) || 0,
-        projectRoot,
-        adoptable: Boolean(meta.token || meta.pid),
-      };
-    }
-  }
-  // The old Windows Arriver console may already own port 8765.
-  // A Windows backend for this checkout always writes its own port file.
-  if (IS_WIN) return null;
-  for (let p = 8765; p <= 8768; p++) {
-    const url = `http://127.0.0.1:${p}`;
-    const ver = await httpGetJson(`${url}/api/version`, 450);
-    if (ver) {
-      return {
-        url,
-        port: p,
-        token: (meta && Number(meta.port) === p && meta.token) || '',
-        pid: (meta && Number(meta.port) === p && Number(meta.pid)) || 0,
-        projectRoot,
-        adoptable: Boolean(meta && Number(meta.port) === p && (meta.token || meta.pid)),
-      };
-    }
-  }
-  return null;
-}
-
-function buildBackendEnv() {
+function buildBackendEnv(projectRoot = '') {
   const home = os.homedir();
   const extraPaths = IS_WIN
     ? [
         path.join(home, '.dotnet'),
-        process.env.ProgramFiles
-          ? path.join(process.env.ProgramFiles, 'dotnet')
-          : 'C:\\Program Files\\dotnet',
+        process.env.ProgramFiles ? path.join(process.env.ProgramFiles, 'dotnet') : 'C:\\Program Files\\dotnet',
         path.join(home, '.local', 'bin'),
         path.join(home, '.cargo', 'bin'),
-        process.env.LOCALAPPDATA
-          ? path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links')
-          : null,
+        process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links') : null,
       ].filter(Boolean)
     : [
         path.join(home, '.dotnet'),
@@ -635,14 +508,9 @@ function buildBackendEnv() {
         '/sbin',
       ];
 
-  const pathKey =
-    Object.keys(process.env).find((k) => k.toLowerCase() === 'path') || 'PATH';
-  const currentPath = process.env[pathKey]
-    ? process.env[pathKey].split(path.delimiter)
-    : [];
-  const mergedPath = Array.from(new Set([...extraPaths, ...currentPath])).join(
-    path.delimiter
-  );
+  const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') || 'PATH';
+  const currentPath = process.env[pathKey] ? process.env[pathKey].split(path.delimiter) : [];
+  const mergedPath = Array.from(new Set([...extraPaths, ...currentPath])).join(path.delimiter);
 
   const userDotnet = path.join(home, '.dotnet');
   const winSysDotnet = process.env.ProgramFiles
@@ -659,55 +527,46 @@ function buildBackendEnv() {
     [pathKey]: mergedPath,
     DOTNET_ROOT: defaultDotnetRoot,
     HEARTHSTONEHELM_PARENT_PID: String(process.pid),
+    HEARTHSTONEHELM_NO_STDOUT_ECHO: '1',
+    ...(projectRoot ? { HSHELM_PROJECT_ROOT: projectRoot, HSHELM_HOME: projectRoot } : {}),
     PYTHONUNBUFFERED: '1',
     PYTHONIOENCODING: 'utf-8',
+    PYTHONUTF8: '1',
   };
 }
 
 function resolvePythonCommand(projectRoot) {
-  const webUiRel = resolveWebUiScriptRel(projectRoot);
+  const rpcRel = resolveRpcScriptRel(projectRoot);
   if (IS_WIN) {
-    const env = buildBackendEnv();
+    const env = buildBackendEnv(projectRoot);
     const winCandidates = [
       path.join(projectRoot, '.venv', 'Scripts', 'python.exe'),
       path.join(projectRoot, 'runtime', 'python', 'python.exe'),
       path.join(projectRoot, 'python', 'python.exe'),
     ];
     for (const pyExe of winCandidates) {
-      if (fs.existsSync(pyExe)) {
-        return { cmd: pyExe, args: [webUiRel, '--no-browser'] };
-      }
+      if (fs.existsSync(pyExe)) return { cmd: pyExe, args: [rpcRel] };
     }
     const uvExe = findWindowsUv({ homeDir: os.homedir(), env });
-    if (uvExe) {
-      return { cmd: uvExe, args: ['run', 'python', webUiRel, '--no-browser'] };
-    }
+    if (uvExe) return { cmd: uvExe, args: ['run', '--no-sync', 'python', rpcRel] };
     const realPy = findRealWindowsPython({ projectRoot, env });
-    if (realPy) {
-      return { cmd: realPy, args: [webUiRel, '--no-browser'] };
-    }
-    return { cmd: 'python', args: [webUiRel, '--no-browser'] };
+    if (realPy) return { cmd: realPy, args: [rpcRel] };
+    return { cmd: 'python', args: [rpcRel] };
   }
 
   const venvPy3 = path.join(projectRoot, '.venv', 'bin', 'python3');
-  if (fs.existsSync(venvPy3)) {
-    return { cmd: venvPy3, args: [webUiRel, '--no-browser'] };
-  }
+  if (fs.existsSync(venvPy3)) return { cmd: venvPy3, args: [rpcRel] };
   const venvPy = path.join(projectRoot, '.venv', 'bin', 'python');
-  if (fs.existsSync(venvPy)) {
-    return { cmd: venvPy, args: [webUiRel, '--no-browser'] };
-  }
+  if (fs.existsSync(venvPy)) return { cmd: venvPy, args: [rpcRel] };
   const uvPaths = [
     path.join(os.homedir(), '.local', 'bin', 'uv'),
     '/opt/homebrew/bin/uv',
     '/usr/local/bin/uv',
   ];
   for (const uvBin of uvPaths) {
-    if (fs.existsSync(uvBin)) {
-      return { cmd: uvBin, args: ['run', 'python', webUiRel, '--no-browser'] };
-    }
+    if (fs.existsSync(uvBin)) return { cmd: uvBin, args: ['run', '--no-sync', 'python', rpcRel] };
   }
-  return { cmd: 'python3', args: [webUiRel, '--no-browser'] };
+  return { cmd: 'python3', args: [rpcRel] };
 }
 
 function findExecutableInCandidates(candidates) {
@@ -728,17 +587,9 @@ function fastCheckMissingCoreFiles(projectRoot) {
         path.join(projectRoot, '.venv', 'bin', 'python'),
       ]);
   if (IS_WIN) return !venvPy;
-  const pilotDir = resolvePilotDirName(projectRoot);
-  const expDll = path.join(
-    projectRoot,
-    pilotDir,
-    'exp',
-    'bin',
-    'Release',
-    'net10.0',
-    'Experiment.dll'
-  );
-  const ckptDir = path.join(projectRoot, pilotDir, 'checkpoints');
+  const pilotRel = resolvePilotDirRel(projectRoot);
+  const expDll = path.join(projectRoot, pilotRel, 'exp', 'bin', 'Release', 'net10.0', 'Experiment.dll');
+  const ckptDir = path.join(projectRoot, pilotRel, 'checkpoints');
   let hasCkpt = false;
   try {
     if (fs.existsSync(ckptDir)) {
@@ -750,10 +601,56 @@ function fastCheckMissingCoreFiles(projectRoot) {
   return !venvPy || !fs.existsSync(expDll) || !hasCkpt;
 }
 
+function forceKillProcessTree(targetPid, isProcessGroup = false) {
+  const pid = Number(targetPid);
+  if (!Number.isInteger(pid) || pid <= 1) return;
+  if (IS_WIN) {
+    try {
+      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+    } catch {
+      // already exited
+    }
+    return;
+  }
+  if (isProcessGroup) {
+    try {
+      process.kill(-pid, 'SIGTERM');
+    } catch {
+      // fallback
+    }
+  }
+  try {
+    process.kill(pid, 'SIGTERM');
+  } catch {
+    // already exited
+  }
+}
+
+function hardKillIfStillAlive(targetPid, isProcessGroup = false) {
+  const pid = Number(targetPid);
+  if (!Number.isInteger(pid) || pid <= 1 || IS_WIN) return;
+  if (!isPidAlive(pid)) return;
+  if (isProcessGroup) {
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // ignore
+  }
+}
+
 function probeRuntimeEnvNode(projectRoot) {
   if (envProbeInFlight) return envProbeInFlight;
   envProbeInFlight = new Promise((resolve) => {
-    const env = buildBackendEnv();
+    const env = buildBackendEnv(projectRoot);
     let pyCmd = null;
     if (IS_WIN) {
       pyCmd = findRealWindowsPython({ projectRoot, env });
@@ -788,9 +685,7 @@ function probeRuntimeEnvNode(projectRoot) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (result && result.ok) {
-        lastEnvProbeResult = result;
-      }
+      if (result && result.ok) lastEnvProbeResult = result;
       resolve(result);
     };
     const timer = setTimeout(() => {
@@ -809,9 +704,7 @@ function probeRuntimeEnvNode(projectRoot) {
     child.stdout.on('data', (d) => {
       out += d.toString('utf8');
     });
-    if (child.stderr) {
-      child.stderr.resume();
-    }
+    if (child.stderr) child.stderr.resume();
     child.on('error', () => {
       finish({
         ok: true,
@@ -830,7 +723,7 @@ function probeRuntimeEnvNode(projectRoot) {
         try {
           return finish(JSON.parse(out.trim()));
         } catch {
-          // fallback below
+          // fallback
         }
       }
       finish({
@@ -848,7 +741,7 @@ function probeRuntimeEnvNode(projectRoot) {
 
 function runEnvInstallNode(projectRoot, mirror, emitLine, boxOnly = false) {
   return new Promise((resolve) => {
-    const env = buildBackendEnv();
+    const env = buildBackendEnv(projectRoot);
     const safeMirror = ['tuna', 'ustc', 'official'].includes(mirror) ? mirror : 'tuna';
     const bootRel = resolveBootstrapScriptRel(projectRoot);
     const scriptArgs = [bootRel, '--mirror', safeMirror, '--force-sync'];
@@ -870,11 +763,7 @@ function runEnvInstallNode(projectRoot, mirror, emitLine, boxOnly = false) {
     );
     const sysPy = IS_WIN
       ? findRealWindowsPython({ projectRoot: '', env })
-      : findExecutableInCandidates([
-          '/opt/homebrew/bin/python3',
-          '/usr/local/bin/python3',
-          '/usr/bin/python3',
-        ]);
+      : findExecutableInCandidates(['/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/usr/bin/python3']);
 
     let cmd;
     let args;
@@ -882,7 +771,6 @@ function runEnvInstallNode(projectRoot, mirror, emitLine, boxOnly = false) {
       cmd = venvPy;
       args = scriptArgs;
     } else if (IS_WIN && uvCandidate) {
-      // On Windows without .venv yet, prefer uv directly so we stay on managed Python 3.12
       cmd = 'powershell';
       args = buildWindowsBootstrapPsArgs({ scriptArgs, mirror: safeMirror });
     } else if (sysPy && !isWindowsStorePythonAlias(sysPy)) {
@@ -902,11 +790,7 @@ function runEnvInstallNode(projectRoot, mirror, emitLine, boxOnly = false) {
       ];
     }
 
-    const child = spawn(cmd, args, {
-      cwd: projectRoot,
-      env,
-      windowsHide: true,
-    });
+    const child = spawn(cmd, args, { cwd: projectRoot, env, windowsHide: true });
     const pushLines = (chunk) => {
       const text = chunk.toString('utf8');
       for (const line of text.split(/\r?\n/)) {
@@ -915,9 +799,7 @@ function runEnvInstallNode(projectRoot, mirror, emitLine, boxOnly = false) {
     };
     child.stdout.on('data', pushLines);
     child.stderr.on('data', pushLines);
-    child.on('error', (err) => {
-      resolve({ ok: false, ready: false, error: err.message });
-    });
+    child.on('error', (err) => resolve({ ok: false, ready: false, error: err.message }));
     child.on('close', async (code) => {
       const st = await probeRuntimeEnvNode(projectRoot);
       const ready = Boolean(IS_WIN && !boxOnly ? st?.pilot_ready : st?.ready);
@@ -932,199 +814,30 @@ function runEnvInstallNode(projectRoot, mirror, emitLine, boxOnly = false) {
 }
 
 async function ensureBackendRunning(projectRoot) {
-  const existing = await probeExistingBackend(projectRoot);
-  if (existing) {
-    activeBackendInfo = {
-      ...existing,
-      isProcessGroup: false,
-    };
-    backendManaged = Boolean(existing.adoptable);
-    return activeBackendInfo;
+  if (rpcBridge.isRunning() && rpcBridge.projectRoot === projectRoot) {
+    return rpcBridge.getInfo();
   }
-
   const { cmd, args } = resolvePythonCommand(projectRoot);
-  let stderrBuf = '';
-
-  // On POSIX (macOS/Linux), spawn in its own process group (`detached: true`)
-  // so `process.kill(-pid, ...)` cleans up web_ui.py + PyTorch bridge + .NET 10 worker together!
-  // CRITICAL: Do NOT leave stdout as an undrained `'pipe'`! On macOS/Linux/Windows,
-  // once web_ui.py prints >64KB (e.g. a 10+ turn control match), an undrained stdout
-  // pipe blocks every print() inside write(1) permanently and freezes the FSM thread.
-  // web_ui.py already writes structured logs to disk + /api/logs, so ignore stdout
-  // and keep only stderr piped (and actively drained) for crash diagnostics.
-  const bundledFrontendDist = (() => {
-    const candidates = [
-      path.join(projectRoot, 'frontend', 'dist'),
-      process.resourcesPath ? path.join(process.resourcesPath, 'backend', 'frontend', 'dist') : '',
-      path.join(projectRoot, 'desktop', 'web-dist'),
-    ];
-    for (const c of candidates) {
-      if (c && fs.existsSync(path.join(c, 'index.html'))) return c;
-    }
-    return '';
-  })();
-
-  backendProc = spawn(cmd, args, {
-    cwd: projectRoot,
-    env: {
-      ...buildBackendEnv(),
-      HEARTHSTONEHELM_NO_STDOUT_ECHO: '1',
-      ...(bundledFrontendDist ? { HEARTHSTONEHELM_FRONTEND_DIST: bundledFrontendDist } : {}),
+  return rpcBridge.start({
+    projectRoot,
+    cmd,
+    args,
+    env: buildBackendEnv(projectRoot),
+    onUnexpectedExit: (code, stderrBuf) => {
+      if (!isQuitting && code && code !== 0) {
+        console.error('[HearthStoneHelm] Desktop RPC engine exited unexpectedly:', code, stderrBuf);
+      }
     },
-    windowsHide: true,
-    detached: !IS_WIN,
-    stdio: ['ignore', 'ignore', 'pipe'],
   });
-  backendManaged = true;
-  const spawnedGroupPid = backendProc.pid || 0;
-
-  backendProc.stderr.on('data', (chunk) => {
-    stderrBuf += chunk.toString('utf8');
-    if (stderrBuf.length > 4000) stderrBuf = stderrBuf.slice(-4000);
-  });
-
-  backendProc.on('exit', (code) => {
-    backendProc = null;
-    if (!isQuitting && code && code !== 0) {
-      console.error('[HearthStoneHelm] Backend exited unexpectedly:', code, stderrBuf);
-    }
-  });
-
-  const deadline = Date.now() + 25000;
-  while (Date.now() < deadline) {
-    const found = await probeExistingBackend(projectRoot);
-    if (found) {
-      activeBackendInfo = {
-        ...found,
-        groupPid: spawnedGroupPid,
-        isProcessGroup: !IS_WIN && spawnedGroupPid > 1,
-      };
-      return activeBackendInfo;
-    }
-    if (!backendProc) break;
-    await new Promise((r) => setTimeout(r, 180));
-  }
-
-  throw new Error(
-    `启动本地 Python 控制台超时或异常。\n命令: ${cmd} ${args.join(' ')}\n${stderrBuf}`
-  );
 }
 
-function forceKillProcessTree(targetPid, isProcessGroup = false) {
-  const pid = Number(targetPid);
-  if (!Number.isInteger(pid) || pid <= 1) return;
-
-  if (IS_WIN) {
-    try {
-      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
-        windowsHide: true,
-        stdio: 'ignore',
-      });
-    } catch {
-      // already exited
-    }
-    return;
-  }
-
-  if (isProcessGroup) {
-    try {
-      process.kill(-pid, 'SIGTERM');
-    } catch {
-      // fallback to direct pid
-    }
-  }
-  try {
-    process.kill(pid, 'SIGTERM');
-  } catch {
-    // already exited
-  }
-}
-
-function hardKillIfStillAlive(targetPid, isProcessGroup = false) {
-  const pid = Number(targetPid);
-  if (!Number.isInteger(pid) || pid <= 1 || IS_WIN) return;
-  if (!isPidAlive(pid)) return;
-  if (isProcessGroup) {
-    try {
-      process.kill(-pid, 'SIGKILL');
-    } catch {
-      // ignore
-    }
-  }
-  try {
-    process.kill(pid, 'SIGKILL');
-  } catch {
-    // ignore
-  }
-}
-
-async function stopManagedBackend() {
-  if (!backendManaged && !backendProc) return;
-  const info = activeBackendInfo;
-  const targetPid =
-    (info && (info.groupPid || info.pid)) || (backendProc && backendProc.pid) || 0;
-  const serverPid = (info && info.pid) || targetPid;
-  const isGroup = Boolean(info && info.isProcessGroup);
-
-  // 1) Immediately cancel any in-flight mouse action, then request graceful self-shutdown
-  if (info && info.url) {
-    try {
-      await httpPostJson(`${info.url}/api/cancel`, {}, 600);
-    } catch {
-      // ignore
-    }
-    if (info.token) {
-      try {
-        await httpPostJson(
-          `${info.url}/api/serve/stop`,
-          { token: info.token },
-          1200
-        );
-      } catch {
-        // fallback kill below
-      }
-    }
-  }
-
-  // 2) Wait up to 2.0s for web_ui.py (_self_shutdown) to terminate its child inference tree & exit
-  const waitDeadline = Date.now() + 2000;
-  while (Date.now() < waitDeadline) {
-    const alive =
-      isPidAlive(serverPid) ||
-      (targetPid !== serverPid && isPidAlive(targetPid));
-    if (!alive) break;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-
-  // 3) Hard fallback: terminate process group / tree if anything survived
-  if (isPidAlive(serverPid) || isPidAlive(targetPid)) {
-    forceKillProcessTree(targetPid || serverPid, isGroup);
-    if (serverPid && serverPid !== targetPid) {
-      forceKillProcessTree(serverPid, false);
-    }
-    await new Promise((r) => setTimeout(r, 350));
-    hardKillIfStillAlive(targetPid || serverPid, isGroup);
-    if (serverPid && serverPid !== targetPid) {
-      hardKillIfStillAlive(serverPid, false);
-    }
-  }
-
-  // 4) Ensure stale ui_port.txt is cleaned up if process had to be force-killed
-  if (info && info.projectRoot) {
-    const portFile = resolvePortFilePath(info.projectRoot);
-    const meta = readJsonSafe(portFile);
-    if (meta && (!meta.pid || !isPidAlive(meta.pid))) {
-      try {
-        fs.unlinkSync(portFile);
-      } catch {
-        // ignore
-      }
-    }
-  }
-
-  backendProc = null;
-  backendManaged = false;
-  activeBackendInfo = null;
+async function stopManagedBackend(keepIntent = false) {
+  await rpcBridge.stop({
+    forceKillProcessTree,
+    hardKillIfStillAlive,
+    isPidAlive,
+    keepIntent,
+  });
 }
 
 function getWinTitleBarOverlay(isDark) {
@@ -1140,61 +853,52 @@ function configureAboutPanel() {
     app.setAboutPanelOptions({
       applicationName: '炉石星舵 · HearthStoneHelm',
       applicationVersion: `v${app.getVersion()}`,
-      version: process.platform === 'darwin' ? 'macOS Apple Silicon (arm64)' : 'Windows (x64)',
+      version: IS_MAC ? 'macOS Apple Silicon (arm64)' : 'Windows (x64)',
       copyright: 'AGPL-3.0 · 仅供离线博弈 AI 与桌面工程学习研究',
       credits:
-        '支持 macOS Apple Silicon 与 Windows x64 双端：内置 HearthPilot 神经搜索推理层、Windows 炉石盒子 DOM/OCR 模式、浮窗与拟人化交互。',
+        '支持 macOS Apple Silicon 与 Windows x64 双端：内置 HearthPilot 神经搜索推理层、Windows 炉石盒子 DOM/OCR 模式、开放策略插件与拟人化交互。',
       website: 'https://github.com/xingbofeng/HearthStoneHelm',
     });
   } catch {
-    // ignore on platforms without native about panel
+    // ignore
   }
 }
 
 function buildAppMenu() {
   configureAboutPanel();
   const brandLabel = '炉石星舵';
-  const fileManagerLabel = IS_MAC
-    ? '在 Finder 中打开项目目录'
-    : '在文件资源管理器中打开项目目录';
+  const fileManagerLabel = IS_MAC ? '在 Finder 中打开项目目录' : '在文件资源管理器中打开项目目录';
 
   const appOrFileSubmenu = [
-    ...(IS_MAC
-      ? [{ role: 'about', label: `关于 ${brandLabel} (HearthStoneHelm)` }, { type: 'separator' }]
-      : []),
+    ...(IS_MAC ? [{ role: 'about', label: `关于 ${brandLabel} (HearthStoneHelm)` }, { type: 'separator' }] : []),
     {
       label: '紧急停止一切动作',
       accelerator: 'Ctrl+Q',
       click: async () => {
         if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.executeJavaScript(
-            "window.dispatchEvent(new Event('hs-emergency-cancel'));"
-          );
-        } else if (activeBackendInfo?.url) {
-          try {
-            await httpPostJson(`${activeBackendInfo.url}/api/cancel`, { source: 'hotkey' }, 900);
-          } catch {
-            // ignore
-          }
+          mainWindow.webContents.executeJavaScript("window.dispatchEvent(new Event('hs-emergency-cancel'));");
+        } else if (rpcBridge.isRunning()) {
+          await rpcBridge.request({ method: 'POST', path: '/api/cancel', body: { source: 'hotkey' }, timeoutMs: 900 }).catch(() => {});
         }
       },
     },
     { type: 'separator' },
     {
-      label: '重新连接后台服务',
+      label: '重新连接桌面引擎',
       accelerator: 'Ctrl+Shift+R',
       click: async () => {
         if (!mainWindow) return;
-        const root = await resolveProjectRoot(false);
+        const root = activeProjectRoot || (await resolveProjectRoot(false));
         if (!root) return;
-        const info = await ensureBackendRunning(root);
-        await mainWindow.loadURL(info.url);
+        await stopManagedBackend(true);
+        await ensureBackendRunning(root);
+        await loadCockpitView(root);
       },
     },
     {
       label: '初始化环境与系统权限检测向导…',
       click: async () => {
-        const root = activeBackendInfo?.projectRoot || (await resolveProjectRoot(false));
+        const root = activeProjectRoot || (await resolveProjectRoot(false));
         await openReactSetupView(root, false);
       },
     },
@@ -1203,18 +907,17 @@ function buildAppMenu() {
       click: async () => {
         const root = await resolveProjectRoot(true);
         if (root && mainWindow) {
-          await stopManagedBackend();
-          const info = await ensureBackendRunning(root);
-          await mainWindow.loadURL(info.url);
+          activeProjectRoot = root;
+          await stopManagedBackend(true);
+          await ensureBackendRunning(root);
+          await loadCockpitView(root);
         }
       },
     },
     {
       label: fileManagerLabel,
       click: () => {
-        if (activeBackendInfo?.projectRoot) {
-          shell.openPath(activeBackendInfo.projectRoot);
-        }
+        if (activeProjectRoot) shell.openPath(activeProjectRoot);
       },
     },
     { type: 'separator' },
@@ -1230,10 +933,7 @@ function buildAppMenu() {
   ];
 
   const template = [
-    {
-      label: IS_MAC ? brandLabel : '文件',
-      submenu: appOrFileSubmenu,
-    },
+    { label: IS_MAC ? brandLabel : '文件', submenu: appOrFileSubmenu },
     {
       label: '编辑',
       submenu: [
@@ -1254,9 +954,7 @@ function buildAppMenu() {
           accelerator: 'Ctrl+Shift+L',
           click: () => {
             if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.executeJavaScript(
-                "window.dispatchEvent(new Event('hs-toggle-theme'));"
-              );
+              mainWindow.webContents.executeJavaScript("window.dispatchEvent(new Event('hs-toggle-theme'));");
             }
           },
         },
@@ -1276,11 +974,7 @@ function buildAppMenu() {
       submenu: [
         { role: 'minimize', label: '最小化' },
         ...(IS_MAC
-          ? [
-              { role: 'zoom', label: '缩放' },
-              { type: 'separator' },
-              { role: 'front', label: '前置全部窗口' },
-            ]
+          ? [{ role: 'zoom', label: '缩放' }, { type: 'separator' }, { role: 'front', label: '前置全部窗口' }]
           : [{ role: 'close', label: '关闭窗口' }]),
       ],
     },
@@ -1297,7 +991,7 @@ function buildAppMenu() {
                     title: `关于 ${brandLabel} (HearthStoneHelm)`,
                     message: `${brandLabel} · HearthStoneHelm v${app.getVersion()}`,
                     detail:
-                      '面向 macOS Apple Silicon 与 Windows x64 双端的《炉石传说》决策与智能自动化桌面客户端。\n\n' +
+                      '面向 macOS Apple Silicon 与 Windows x64 双端的《炉石传说》决策与智能自动化桌面客户端（无端口原生 IPC 架构）。\n\n' +
                       '• macOS Apple Silicon：HearthPilot 本地神经搜索（.NET 10 + PyTorch Metal MPS）\n' +
                       '• Windows x64：支持 HearthPilot、炉石盒子 DOM（9222 直读）与盒子 OCR 三模式\n' +
                       '• 协议：AGPL-3.0（仅供技术学习与离线 AI 研究）\n' +
@@ -1336,19 +1030,10 @@ async function createMainWindow() {
         : nativeTheme.shouldUseDarkColors;
 
   const platformChromeOpts = IS_MAC
-    ? {
-        titleBarStyle: 'hiddenInset',
-        trafficLightPosition: { x: 18, y: 20 },
-      }
+    ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 20 } }
     : IS_WIN
-      ? {
-          titleBarStyle: 'hidden',
-          autoHideMenuBar: true,
-          titleBarOverlay: getWinTitleBarOverlay(initialDark),
-        }
-      : {
-          autoHideMenuBar: true,
-        };
+      ? { titleBarStyle: 'hidden', autoHideMenuBar: true, titleBarOverlay: getWinTitleBarOverlay(initialDark) }
+      : { autoHideMenuBar: true };
 
   mainWindow = new BrowserWindow({
     width: 1380,
@@ -1370,7 +1055,7 @@ async function createMainWindow() {
     },
   });
 
-  bindMatchOverlay(mainWindow, () => activeBackendInfo?.url);
+  bindMatchOverlay(mainWindow, () => resolveBundledReactIndex(activeProjectRoot));
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(String(url || ''))) {
@@ -1386,19 +1071,19 @@ async function createMainWindow() {
     }
   });
 
-  // On macOS / Windows: if user clicks 'X' while automation or training is actively running,
-  // hide to Dock / Windows System Tray so the match isn't interrupted; if idle (or on Quit),
-  // quit cleanly and free the local backend port!
   mainWindow.on('close', (e) => {
     if ((!IS_MAC && !IS_WIN) || isQuitting) return;
     e.preventDefault();
     (async () => {
       let busy = false;
-      if (activeBackendInfo?.url) {
-        const st = await httpGetJson(`${activeBackendInfo.url}/api/status`, 450);
-        busy = Boolean(
-          st && (st.running || st.advising || st.phase === 'waiting' || st.training_running)
-        );
+      if (rpcBridge.isRunning()) {
+        try {
+          const resp = await rpcBridge.request({ method: 'GET', path: '/api/status', timeoutMs: 450 });
+          const st = resp && resp.data;
+          busy = Boolean(st && (st.running || st.advising || st.phase === 'waiting' || st.training_running));
+        } catch {
+          busy = false;
+        }
       }
       if (busy && mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.hide();
@@ -1409,7 +1094,7 @@ async function createMainWindow() {
               content: '任务正在后台继续运行，点击右下角托盘图标可随时恢复主窗口。',
             });
           } catch {
-            // ignore balloon errors on older Windows shells
+            // ignore
           }
         }
       } else {
@@ -1422,14 +1107,6 @@ async function createMainWindow() {
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
-
-  try {
-    await mainWindow.webContents.session.setProxy({
-      proxyBypassRules: '<local>,127.0.0.1,localhost,[::1]',
-    });
-  } catch {
-    // ignore
-  }
 
   const checkMacPermissionsSync = () => {
     if (!IS_MAC) return { accessibility: true, screen: true };
@@ -1455,38 +1132,21 @@ async function createMainWindow() {
     (!initialPerms.accessibility || !initialPerms.screen);
   const missingCoreDeps = fastCheckMissingCoreFiles(projectRoot);
 
-  // If core runtime dependencies (.venv / Experiment.dll / .pt) are already installed,
-  // pre-warm the local HTTP backend (:8765) in the background even if macOS TCC guide is shown.
   if (!missingCoreDeps && needsMacPerms) {
     ensureBackendRunning(projectRoot).catch(() => {});
   }
 
-  // First-run onboarding gate:
-  // If macOS permissions (Accessibility / Screen Recording) OR core dependencies (.venv /
-  // Experiment.dll / .pt) are missing, ALWAYS land directly on the React Onboarding Guide
-  // (Step 1: Grant Permissions -> Step 2: Install Dependencies -> Step 3: Enter Cockpit)!
   if (needsMacPerms || missingCoreDeps) {
     await openReactSetupView(projectRoot, false);
-    return;
-  }
-
-  const fastExisting = await probeExistingBackend(projectRoot);
-  if (fastExisting) {
-    activeBackendInfo = {
-      ...fastExisting,
-      isProcessGroup: false,
-    };
-    backendManaged = Boolean(fastExisting.adoptable);
-    await mainWindow.loadURL(fastExisting.url);
     return;
   }
 
   await mainWindow.loadFile(path.join(__dirname, 'splash.html'));
 
   try {
-    const info = await ensureBackendRunning(projectRoot);
+    await ensureBackendRunning(projectRoot);
     if (mainWindow && !mainWindow.isDestroyed()) {
-      await mainWindow.loadURL(info.url);
+      await loadCockpitView(projectRoot);
     }
   } catch (err) {
     console.warn('[HearthStoneHelm] Falling back to React environment setup wizard:', err);
@@ -1494,8 +1154,61 @@ async function createMainWindow() {
   }
 }
 
+// ---------------------------------------------------------------- IPC Handlers
+ipcMain.handle('hs:rpc', async (_event, req) => {
+  if (!rpcBridge.isRunning()) {
+    throw new Error('桌面引擎尚未启动（请先完成环境初始化向导）');
+  }
+  const resp = await rpcBridge.request({
+    method: req?.method || 'GET',
+    path: req?.path || '/',
+    query: req?.query || null,
+    body: req?.body ?? null,
+    timeoutMs: req?.timeoutMs || 12000,
+  });
+  return resp.data;
+});
+
+ipcMain.handle('hs:pick-directory', async (_event, title) => {
+  const res = await dialog.showOpenDialog(mainWindow || undefined, {
+    title: title || '选择目录',
+    properties: ['openDirectory'],
+  });
+  if (res.canceled || !res.filePaths || !res.filePaths[0]) return '';
+  return res.filePaths[0];
+});
+
+ipcMain.handle('hs:export-model', async (_event, modelId, kind) => {
+  if (!rpcBridge.isRunning()) {
+    return { ok: false, error: '桌面引擎尚未就绪' };
+  }
+  try {
+    const prep = await rpcBridge.request({
+      method: 'POST',
+      path: '/api/models/prepare_export',
+      body: { model_id: modelId, kind: kind === 'backup' ? 'backup' : 'weight' },
+      timeoutMs: 60000,
+    });
+    const info = prep?.data;
+    if (!info || !info.ok || !info.path) {
+      return { ok: false, error: info?.error || '准备导出文件失败' };
+    }
+    const saveRes = await dialog.showSaveDialog(mainWindow || undefined, {
+      title: kind === 'backup' ? '保存训练完整备份 (.zip)' : '导出模型权重 (.pt)',
+      defaultPath: info.filename || path.basename(info.path),
+    });
+    if (saveRes.canceled || !saveRes.filePath) {
+      return { ok: false, canceled: true };
+    }
+    await fs.promises.copyFile(info.path, saveRes.filePath);
+    return { ok: true, savedPath: saveRes.filePath, message: `已保存至 ${saveRes.filePath}` };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
 ipcMain.handle('hs:env-probe', async () => {
-  const root = activeBackendInfo?.projectRoot || (await resolveProjectRoot(false));
+  const root = activeProjectRoot || (await resolveProjectRoot(false));
   if (!root) return { ok: false, ready: false, summary: '未找到项目根目录', components: [] };
   if (envInstallInFlight && lastEnvProbeResult) {
     return { ...lastEnvProbeResult, installer: { running: true } };
@@ -1504,33 +1217,34 @@ ipcMain.handle('hs:env-probe', async () => {
 });
 
 ipcMain.handle('hs:env-install', async (_event, mirror, boxOnly) => {
-  const root = activeBackendInfo?.projectRoot || (await resolveProjectRoot(false));
+  const root = activeProjectRoot || (await resolveProjectRoot(false));
   if (!root) return { ok: false, ready: false, error: '未找到项目根目录' };
-  if (envInstallInFlight) {
-    return { ok: false, ready: false, error: '环境安装任务正在进行中，请稍候' };
-  }
+  if (envInstallInFlight) return { ok: false, ready: false, error: '环境安装任务正在进行中，请稍候' };
   envInstallInFlight = true;
   try {
-    return await runEnvInstallNode(root, String(mirror || 'tuna'), (line) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('hs:env-log', line);
-      }
-    }, boxOnly === true);
+    return await runEnvInstallNode(
+      root,
+      String(mirror || 'tuna'),
+      (line) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('hs:env-log', line);
+        }
+      },
+      boxOnly === true
+    );
   } finally {
     envInstallInFlight = false;
   }
 });
 
 ipcMain.handle('hs:open-env-wizard', async () => {
-  const root = activeBackendInfo?.projectRoot || (await resolveProjectRoot(false));
+  const root = activeProjectRoot || (await resolveProjectRoot(false));
   await openReactSetupView(root, false);
   return { ok: true };
 });
 
 ipcMain.handle('hs:check-mac-permissions', async () => {
-  if (!IS_MAC) {
-    return { platform: process.platform, accessibility: true, screen: true };
-  }
+  if (!IS_MAC) return { platform: process.platform, accessibility: true, screen: true };
   let accessibility = false;
   let screen = false;
   try {
@@ -1547,9 +1261,7 @@ ipcMain.handle('hs:check-mac-permissions', async () => {
 });
 
 ipcMain.handle('hs:request-mac-permission', async (_event, kind) => {
-  if (!IS_MAC) {
-    return { ok: true, accessibility: true, screen: true };
-  }
+  if (!IS_MAC) return { ok: true, accessibility: true, screen: true };
   const target = String(kind || 'all');
   if (target === 'accessibility' || target === 'all') {
     try {
@@ -1558,26 +1270,19 @@ ipcMain.handle('hs:request-mac-permission', async (_event, kind) => {
       // ignore
     }
     try {
-      await shell.openExternal(
-        'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
-      );
+      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
     } catch {
       // ignore
     }
   }
   if (target === 'screen' || target === 'all') {
     try {
-      await desktopCapturer.getSources({
-        types: ['screen'],
-        thumbnailSize: { width: 1, height: 1 },
-      });
+      await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } });
     } catch {
-      // Triggers macOS registration of HearthStoneHelm in Screen Recording list if not yet granted
+      // ignore
     }
     try {
-      await shell.openExternal(
-        'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
-      );
+      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
     } catch {
       // ignore
     }
@@ -1596,85 +1301,26 @@ ipcMain.handle('hs:relaunch-app', async () => {
 });
 
 ipcMain.handle('hs:relaunch-as-admin', async () => {
-  if (!IS_WIN) return { ok: true };
-  if (isWindowsAdmin()) return { ok: true };
+  if (!IS_WIN || isWindowsAdmin()) return { ok: true };
   const launched = relaunchElevatedWindows();
-  if (!launched) {
-    return { ok: false, error: '已取消管理员授权，或未能弹出系统 UAC 提权窗口。' };
-  }
+  if (!launched) return { ok: false, error: '已取消管理员授权，或未能弹出系统 UAC 提权窗口。' };
   isQuitting = true;
   await stopManagedBackend().catch(() => {});
   app.exit(0);
   return { ok: true };
 });
 
-let forceResetPromise = null;
-
 ipcMain.handle('hs:force-stop-backend', async () => {
   if (forceResetPromise) return forceResetPromise;
   forceResetPromise = (async () => {
-    const root = activeBackendInfo?.projectRoot || (await resolveProjectRoot(false));
-    const targetPid =
-      (activeBackendInfo && activeBackendInfo.groupPid) ||
-      (backendProc && backendProc.pid) ||
-      (activeBackendInfo && activeBackendInfo.pid) ||
-      0;
-    const isGroup = Boolean(
-      (activeBackendInfo && activeBackendInfo.isProcessGroup) ||
-      (!IS_WIN && backendProc && backendProc.pid)
-    );
-    const prevUrl = activeBackendInfo?.url || '';
-
-    // 1) Best-effort graceful stop signal with tight 400ms timeout
-    if (prevUrl) {
-      await Promise.race([
-        httpPostJson(`${prevUrl}/api/cancel`, { source: 'force_stop' }, 350),
-        new Promise((r) => setTimeout(r, 400)),
-      ]).catch(() => {});
-    }
-
-    // 2) Force-kill the entire backend process tree (web_ui + bridge + .NET worker)
-    if (targetPid > 1) {
-      forceKillProcessTree(targetPid, isGroup);
-      await new Promise((r) => setTimeout(r, 450));
-      hardKillIfStillAlive(targetPid, isGroup);
-      if (activeBackendInfo?.pid && activeBackendInfo.pid !== targetPid) {
-        hardKillIfStillAlive(activeBackendInfo.pid, false);
-      }
-    }
-
-    backendProc = null;
-    backendManaged = false;
-    activeBackendInfo = null;
-
-    // Clear stale port file so ensureBackendRunning never adopts a dead PID
-    if (root) {
-      try {
-        const portFile = resolvePortFilePath(root);
-        if (fs.existsSync(portFile)) fs.unlinkSync(portFile);
-      } catch {
-        // ignore
-      }
-    }
-
-    if (!root) {
-      return { ok: false, error: '未找到项目根目录，无法重启引擎' };
-    }
-
+    const root = activeProjectRoot || (await resolveProjectRoot(false));
+    await stopManagedBackend(false);
+    if (!root) return { ok: false, error: '未找到项目根目录，无法重启引擎' };
     try {
-      const info = await ensureBackendRunning(root);
-      if (mainWindow && !mainWindow.isDestroyed() && info?.url) {
-        const cur = mainWindow.webContents.getURL() || '';
-        if (!cur.startsWith(info.url)) {
-          await mainWindow.loadURL(info.url);
-        }
-      }
-      return { ok: true, restarted: true, url: info?.url || '' };
+      await ensureBackendRunning(root);
+      return { ok: true, restarted: true };
     } catch (err) {
-      return {
-        ok: false,
-        error: err instanceof Error ? err.message : String(err),
-      };
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
   })().finally(() => {
     forceResetPromise = null;
@@ -1684,28 +1330,24 @@ ipcMain.handle('hs:force-stop-backend', async () => {
 
 ipcMain.handle('hs:enter-cockpit', async (_event, destination) => {
   if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
-  const root = activeBackendInfo?.projectRoot || (await resolveProjectRoot(false));
+  const root = activeProjectRoot || (await resolveProjectRoot(false));
   if (!root) return { ok: false };
   await mainWindow.loadFile(path.join(__dirname, 'splash.html'));
   try {
-    const info = await ensureBackendRunning(root);
+    await ensureBackendRunning(root);
     if (mainWindow && !mainWindow.isDestroyed()) {
-      await mainWindow.loadURL(destination === 'training' ? `${info.url}/#training=1` : info.url);
+      await loadCockpitView(root, destination === 'training' ? 'training=1' : '');
     }
     return { ok: true };
   } catch (err) {
-    dialog.showErrorBox(
-      '后台服务启动失败',
-      err instanceof Error ? err.message : String(err)
-    );
+    dialog.showErrorBox('桌面引擎启动失败', err instanceof Error ? err.message : String(err));
     await openReactSetupView(root, false);
     return { ok: false };
   }
 });
 
-ipcMain.on('hs:save-theme-mode', async (_event, mode, isDark) => {
-  const root = activeBackendInfo?.projectRoot || null;
-  persistThemeModeDisk(String(mode || 'dark'), root);
+ipcMain.on('hs:save-theme-mode', (_event, mode, isDark) => {
+  persistThemeModeDisk(String(mode || 'dark'), activeProjectRoot || null);
   if (IS_WIN && mainWindow && !mainWindow.isDestroyed() && mainWindow.setTitleBarOverlay) {
     try {
       mainWindow.setTitleBarOverlay(getWinTitleBarOverlay(Boolean(isDark)));
@@ -1720,13 +1362,10 @@ ipcMain.on('hs:theme-changed', (_event, isDark) => {
     try {
       mainWindow.setTitleBarOverlay(getWinTitleBarOverlay(Boolean(isDark)));
     } catch {
-      // ignore on older OS builds
+      // ignore
     }
   }
 });
-
-let appTray = null;
-let activeProjectRoot = null;
 
 function showAndFocusMainWindow() {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1740,35 +1379,15 @@ function showAndFocusMainWindow() {
 const GITHUB_REPO_URL = 'https://github.com/xingbofeng/HearthStoneHelm';
 
 function triggerTrayEmergencyStop() {
-  if (!activeBackendInfo?.url) return;
-  try {
-    const u = new URL(`${activeBackendInfo.url}/api/cancel`);
-    const req = http.request(
-      {
-        hostname: u.hostname,
-        port: u.port,
-        path: u.pathname,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Content-Length': 2 },
-        timeout: 1500,
-      },
-      (res) => res.resume()
-    );
-    req.on('error', () => {});
-    req.write('{}');
-    req.end();
-  } catch {
-    // ignore
-  }
+  if (!rpcBridge.isRunning()) return;
+  rpcBridge.request({ method: 'POST', path: '/api/cancel', body: { source: 'tray' }, timeoutMs: 1500 }).catch(() => {});
 }
 
 function navigateToMainTab(tab) {
   showAndFocusMainWindow();
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents
-      .executeJavaScript(
-        `window.dispatchEvent(new CustomEvent('hs-navigate-tab', { detail: ${JSON.stringify(tab)} }));`
-      )
+      .executeJavaScript(`window.dispatchEvent(new CustomEvent('hs-navigate-tab', { detail: ${JSON.stringify(tab)} }));`)
       .catch(() => {});
   }
 }
@@ -1781,69 +1400,31 @@ function createWindowsTray() {
     appTray = new Tray(trayImg);
     appTray.setToolTip('炉石星舵 · HearthStoneHelm');
     const contextMenu = Menu.buildFromTemplate([
-      {
-        label: '显示主窗口',
-        click: () => showAndFocusMainWindow(),
-      },
-      {
-        label: '隐藏到托盘',
-        click: () => {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.hide();
-          }
-        },
-      },
+      { label: '显示主窗口', click: () => showAndFocusMainWindow() },
+      { label: '隐藏到托盘', click: () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide(); } },
       { type: 'separator' },
-      {
-        label: '急停当前挂机',
-        click: () => triggerTrayEmergencyStop(),
-      },
-      {
-        label: '作战中枢',
-        click: () => navigateToMainTab('cockpit'),
-      },
-      {
-        label: '模型训练中心',
-        click: () => navigateToMainTab('training'),
-      },
-      {
-        label: '关于与交流群',
-        click: () => navigateToMainTab('about'),
-      },
+      { label: '急停当前挂机', click: () => triggerTrayEmergencyStop() },
+      { label: '作战中枢', click: () => navigateToMainTab('cockpit') },
+      { label: '模型训练中心', click: () => navigateToMainTab('training') },
+      { label: '关于与交流群', click: () => navigateToMainTab('about') },
       { type: 'separator' },
-      {
-        label: '⭐ 给炉石星舵点 Star (GitHub)',
-        click: () => {
-          shell.openExternal(GITHUB_REPO_URL).catch(() => {});
-        },
-      },
+      { label: '⭐ 给炉石星舵点 Star (GitHub)', click: () => shell.openExternal(GITHUB_REPO_URL).catch(() => {}) },
       {
         label: '打开日志目录',
         click: () => {
           const root = activeProjectRoot || path.join(app.getPath('userData'), 'runtime-workspace');
-          const arrDir = resolveArriverDirName(root) || 'hslegend-arriver';
-          const logsDir = path.join(root, arrDir, 'logs');
-          const target = fs.existsSync(logsDir) ? logsDir : root;
-          shell.openPath(target).catch(() => {});
+          const logsDir = path.join(root, 'logs');
+          shell.openPath(fs.existsSync(logsDir) ? logsDir : root).catch(() => {});
         },
       },
       { type: 'separator' },
-      {
-        label: '退出炉石星舵',
-        click: () => {
-          isQuitting = true;
-          app.quit();
-        },
-      },
+      { label: '退出炉石星舵', click: () => { isQuitting = true; app.quit(); } },
     ]);
     appTray.setContextMenu(contextMenu);
     appTray.on('click', () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
-        if (mainWindow.isVisible() && !mainWindow.isMinimized()) {
-          mainWindow.focus();
-        } else {
-          showAndFocusMainWindow();
-        }
+        if (mainWindow.isVisible() && !mainWindow.isMinimized()) mainWindow.focus();
+        else showAndFocusMainWindow();
       }
     });
     appTray.on('double-click', () => showAndFocusMainWindow());
@@ -1860,9 +1441,7 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    showAndFocusMainWindow();
-  });
+  app.on('second-instance', () => showAndFocusMainWindow());
 
   app.whenReady().then(async () => {
     buildAppMenu();
@@ -1870,17 +1449,12 @@ if (!gotLock) {
     await createMainWindow();
 
     app.on('activate', async () => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        showAndFocusMainWindow();
-      } else if (BrowserWindow.getAllWindows().length === 0) {
-        await createMainWindow();
-      }
+      if (mainWindow && !mainWindow.isDestroyed()) showAndFocusMainWindow();
+      else if (BrowserWindow.getAllWindows().length === 0) await createMainWindow();
     });
   });
 
-  app.on('window-all-closed', () => {
-    app.quit();
-  });
+  app.on('window-all-closed', () => app.quit());
 
   app.on('before-quit', (e) => {
     isQuitting = true;
@@ -1893,12 +1467,10 @@ if (!gotLock) {
       appTray = null;
     }
     if (shutdownInProgress) return;
-    if (backendManaged || backendProc) {
+    if (rpcBridge.proc) {
       e.preventDefault();
       shutdownInProgress = true;
-      stopManagedBackend().finally(() => {
-        app.exit(0);
-      });
+      stopManagedBackend(false).finally(() => app.exit(0));
     }
   });
 }

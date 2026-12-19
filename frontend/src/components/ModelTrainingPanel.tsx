@@ -1369,14 +1369,18 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
     }
   };
 
-  const triggerBrowserDownload = (url: string) => {
-    const a = document.createElement('a');
-    a.href = url;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+  const handleExportModel = async (modelId: string, kind: 'weight' | 'backup') => {
+    try {
+      const res = await api.exportModelFile(modelId, kind);
+      if (res.canceled) return;
+      if (!res.ok) {
+        message.error(res.error || '导出失败');
+        return;
+      }
+      message.success(res.message || '导出成功');
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '导出异常');
+    }
   };
 
   // Helpers for UI displays
@@ -3735,9 +3739,7 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
 
                       <Button
                         icon={<DownloadSimple size={14} />}
-                        onClick={() =>
-                          triggerBrowserDownload(api.modelExportUrl(selectedManagedModel.id))
-                        }
+                        onClick={() => void handleExportModel(selectedManagedModel.id, 'weight')}
                       >
                         导出权重 (.pt)
                       </Button>
@@ -3746,9 +3748,7 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
                         <Tooltip title="打包导出权重、自定义卡组池、训练配置、日志与评测报告，方便跨设备迁移与完整恢复">
                           <Button
                             icon={<DownloadSimple size={14} />}
-                            onClick={() =>
-                              triggerBrowserDownload(api.modelBackupUrl(selectedManagedModel.id))
-                            }
+                            onClick={() => void handleExportModel(selectedManagedModel.id, 'backup')}
                           >
                             备份整次训练 (.zip)
                           </Button>

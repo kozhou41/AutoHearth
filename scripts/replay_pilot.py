@@ -27,22 +27,17 @@ from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent
-ARRIVER_ROOT = (
-    REPO_ROOT / "hslegend-arriver"
-    if (REPO_ROOT / "hslegend-arriver").is_dir()
-    else REPO_ROOT / "arriver"
-)
-for _p in (str(ARRIVER_ROOT), str(ARRIVER_ROOT / "src")):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-import _srcpath  # noqa: F401,E402
+for _pkg in ("hshelm-protocol", "hshelm-operator", "hshelm-strategies", "hshelm-sim-pilot"):
+    _src = str(REPO_ROOT / "packages" / _pkg / "src")
+    if _src not in sys.path:
+        sys.path.insert(0, _src)
 
-import log_op  # noqa: E402
-import log_state as log_state_mod  # noqa: E402
-from log_state import LogState  # noqa: E402
-from strategy import StrategyState  # noqa: E402
-from hslegend.adapters.hearthpilot.planner import HearthPilotPlanner  # noqa: E402
-from hslegend.operation_api import OperationLayer  # noqa: E402
+from hshelm_operator.core.operation_api import OperationLayer  # noqa: E402
+from hshelm_operator.perception import log_op  # noqa: E402
+from hshelm_operator.perception import log_state as log_state_mod  # noqa: E402
+from hshelm_operator.perception.log_state import LogState  # noqa: E402
+from hshelm_operator.perception.strategy import StrategyState  # noqa: E402
+from hshelm_sim_pilot.planner import HearthPilotPlanner  # noqa: E402
 
 
 class RecordingClickStub:

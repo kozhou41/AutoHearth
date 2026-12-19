@@ -193,7 +193,7 @@ def test_sync_arriver_fast_forward_and_three_way_merge(tmp_path: Path):
 
 
 def test_planner_start_client_passes_no_bf16_for_legacy_cuda_gpu(tmp_path: Path):
-    from hslegend.adapters.hearthpilot.planner import HearthPilotPlanner
+    from hshelm_sim_pilot.planner import HearthPilotPlanner
 
     pilot_root = tmp_path / "HearthPilot"
     (pilot_root / "client").mkdir(parents=True)
@@ -317,6 +317,56 @@ def test_sync_arriver_path_map_merges_into_migrated_packages_and_preserves_shims
     assert real_reader.read_text(encoding="utf-8") == "VAL = 2\n"
     # Shim in hslegend-arriver/ remained 100% untouched!
     assert shim_fsm.read_text(encoding="utf-8") == shim_text
+    assert json.loads((ws / "UPSTREAM.json").read_text(encoding="utf-8"))["upstreams"]["hslegend-arriver"]["commit"] == new_sha
+
+
+def test_sync_arriver_empty_dir_maps_directly_into_packages_and_skips_unmapped(tmp_path: Path):
+    upstream_repo = tmp_path / "upstream_arriver_direct"
+    base_sha = _init_git_repo(
+        upstream_repo,
+        {
+            "FSM_action.py": "VAL = 1\n",
+            "unmapped_legacy.py": "OLD = 1\n",
+        },
+        msg="base",
+    )
+    (upstream_repo / "FSM_action.py").write_text("VAL = 2\n", encoding="utf-8")
+    (upstream_repo / "unmapped_legacy.py").write_text("OLD = 2\n", encoding="utf-8")
+    _git(upstream_repo, "add", ".")
+    _git(upstream_repo, "commit", "-m", "upstream update")
+    new_sha = _git(upstream_repo, "rev-parse", "HEAD")
+
+    ws = tmp_path / "workspace_direct"
+    real_fsm = ws / "packages/hshelm-operator/src/hshelm_operator/actuator/fsm_action.py"
+    real_fsm.parent.mkdir(parents=True)
+    real_fsm.write_text("VAL = 1\n", encoding="utf-8")
+
+    (ws / "UPSTREAM.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "upstreams": {
+                    "hslegend-arriver": {
+                        "repo": str(upstream_repo),
+                        "branch": "main",
+                        "dir": "",
+                        "mode": "three-way-merge",
+                        "commit": base_sha,
+                        "path_map": {
+                            "FSM_action.py": "packages/hshelm-operator/src/hshelm_operator/actuator/fsm_action.py",
+                        },
+                        "ignore_paths": [],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    res = sync_upstream.sync_arriver(ws, dry_run=False)
+    assert res["ok"] is True
+    assert real_fsm.read_text(encoding="utf-8") == "VAL = 2\n"
+    assert not (ws / "unmapped_legacy.py").exists()
     assert json.loads((ws / "UPSTREAM.json").read_text(encoding="utf-8"))["upstreams"]["hslegend-arriver"]["commit"] == new_sha
 
 

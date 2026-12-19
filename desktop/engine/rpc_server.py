@@ -1,0 +1,413 @@
+"""Portless UTF-8 NDJSON JSON-RPC stdio server for the Electron desktop host.
+
+Design invariants:
+1. ZERO localhost ports bound: Electron communicates strictly over stdin/stdout NDJSON.
+2. Bulletproof stdout isolation: on startup in stdio mode, fd 1 is duplicated to a private
+   protocol stream (`_proto_out`) and fd 1 is redirected to fd 2 (stderr), so stray `print()`
+   calls from PyTorch / FasterStone / FSM can NEVER corrupt the JSON-RPC frame stream.
+3. Concurrent request dispatch: requests run on a `ThreadPoolExecutor` so slow calls
+   (e.g. `/api/regions`, `/api/training/deck/validate`, `/api/box/launch`) never block
+   `/api/status`, `/api/logs`, or `/api/cancel`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Optional
+from urllib.parse import parse_qs, urlparse
+
+# Ensure repo packages & desktop directory are importable even in standalone runtime-workspace
+_THIS_FILE = Path(__file__).resolve()
+_DESKTOP_DIR = _THIS_FILE.parents[1]
+_REPO_ROOT = _THIS_FILE.parents[2]
+for _cand in (
+    _DESKTOP_DIR,
+    _REPO_ROOT / "packages" / "hshelm-protocol" / "src",
+    _REPO_ROOT / "packages" / "hshelm-operator" / "src",
+    _REPO_ROOT / "packages" / "hshelm-strategies" / "src",
+    _REPO_ROOT / "packages" / "hshelm-sim-pilot" / "src",
+):
+    _s = str(_cand)
+    if _cand.is_dir() and _s not in sys.path:
+        sys.path.insert(0, _s)
+
+from hshelm_operator.perception import hs_logging, version
+
+from engine import automation, plugins, resident, schedule, settings, state, system, training
+
+
+def _q_first(query: dict[str, Any], key: str, default: str = "") -> str:
+    val = query.get(key)
+    if val is None:
+        return default
+    if isinstance(val, list):
+        return str(val[0]) if val else default
+    return str(val)
+
+
+def _log_cursor(query: dict[str, Any]) -> tuple[int, str]:
+    try:
+        seq = int(_q_first(query, "seq", "0") or 0)
+    except (TypeError, ValueError):
+        seq = 0
+    return seq, _q_first(query, "stream_id", "")
+
+
+def dispatch_request(
+    method: str,
+    raw_path: str,
+    query: Optional[dict[str, Any]] = None,
+    body: Optional[dict[str, Any]] = None,
+) -> tuple[dict[str, Any], int]:
+    """Pure in-process router mapping `(method, path, query, body)` -> `(json_payload, status_code)`."""
+    verb = str(method or "GET").strip().upper()
+    parsed = urlparse(str(raw_path or ""))
+    path = parsed.path
+    q: dict[str, Any] = {}
+    if parsed.query:
+        q.update(parse_qs(parsed.query))
+    if isinstance(query, dict):
+        q.update(query)
+    payload = body if isinstance(body, dict) else {}
+
+    try:
+        if verb == "GET":
+            if path == "/api/status":
+                return system.status_snapshot(), 200
+            if path == "/api/version":
+                return version.version_info(), 200
+            if path == "/api/logs":
+                seq, stream_id = _log_cursor(q)
+                if _q_first(q, "batch") == "1":
+                    return state.get_logs_page(seq, stream_id), 200
+                lines, max_seq = state.take_logs_after(seq)
+                return {"seq": max_seq, "lines": lines}, 200
+            if path == "/api/check_log":
+                return settings.check_log_dir(_q_first(q, "path")), 200
+            if path == "/api/card_search":
+                return settings.api_card_search(_q_first(q, "q"), _q_first(q, "limit", "8")), 200
+            if path == "/api/selfcheck":
+                return system.api_selfcheck(force=False), 200
+            if path == "/api/regions":
+                return settings.api_regions(), 200
+            if path == "/api/enter_battle":
+                return automation.api_enter_battle_status(), 200
+            if path == "/api/restart_hearthstone":
+                return {"ok": True, "restart": state.restart_snapshot()}, 200
+            if path == "/api/hearthpilot":
+                return settings.api_hearthpilot_status(), 200
+            if path == "/api/env/status":
+                return system.api_env_status(), 200
+            if path == "/api/plugins":
+                return plugins.api_plugins_overview(), 200
+            if path == "/api/training/overview":
+                return training.api_training_overview(), 200
+            if path == "/api/training/cuda/status":
+                return training.api_training_cuda_status(), 200
+            if path == "/api/training/status":
+                return training.api_training_status(include_logs=_q_first(q, "logs", "1") != "0"), 200
+            if path == "/api/training/logs":
+                seq, stream_id = _log_cursor(q)
+                return training.api_training_logs(seq, stream_id), 200
+            if path == "/api/training/jobs":
+                return training.api_training_jobs(), 200
+            if path == "/api/training/job-logs":
+                try:
+                    lim = int(_q_first(q, "limit", "300") or 300)
+                except ValueError:
+                    lim = 300
+                return training.api_training_job_logs(_q_first(q, "run_id"), limit=lim)
+            if path == "/api/training/learning-curve":
+                return training.api_training_learning_curve(_q_first(q, "id"))
+            if path == "/api/evaluation/status":
+                return training.api_evaluation_status(), 200
+            if path == "/api/evaluation/jobs":
+                return training.api_evaluation_jobs(), 200
+            if path == "/api/evaluation/report":
+                return training.api_evaluation_report(_q_first(q, "id"))
+            if path == "/api/models":
+                return training.api_models_list(), 200
+            return {"ok": False, "error": f"未知接口: GET {path}"}, 404
+
+        if verb == "DELETE":
+            if path == "/api/models":
+                return training.api_models_delete(_q_first(q, "id") or str(payload.get("id") or ""))
+            return {"ok": False, "error": f"未知接口: DELETE {path}"}, 404
+
+        if verb == "POST":
+            if path == "/api/config":
+                return settings.api_save_config(payload), 200
+            if path == "/api/start":
+                return automation.api_start(payload), 200
+            if path == "/api/advisor":
+                return automation.api_advisor(payload), 200
+            if path == "/api/stop":
+                return automation.api_stop(payload), 200
+            if path == "/api/cancel":
+                return automation.api_cancel(payload), 200
+            if path == "/api/schedule":
+                return schedule.api_schedule(payload), 200
+            if path == "/api/schedule/cancel":
+                return schedule.api_cancel_schedule(), 200
+            if path == "/api/calibrate":
+                return settings.api_calibrate(payload), 200
+            if path == "/api/enter_battle":
+                return automation.api_enter_battle(payload), 200
+            if path == "/api/restart_hearthstone":
+                return automation.api_restart_hearthstone(payload), 200
+            if path == "/api/concede":
+                return settings.api_save_concede(payload), 200
+            if path == "/api/surrender_rules":
+                return settings.api_save_surrender_rules(payload), 200
+            if path == "/api/concede_now":
+                return automation.api_concede_now(payload), 200
+            if path == "/api/rank_stop":
+                return settings.api_save_rank_stop(payload), 200
+            if path == "/api/human_like":
+                return settings.api_save_human_like(payload), 200
+            if path == "/api/resident":
+                return resident.api_resident(payload), 200
+            if path == "/api/delays":
+                return settings.api_save_delays(payload), 200
+            if path == "/api/hearthpilot":
+                return settings.api_save_hearthpilot(payload), 200
+            if path == "/api/strategy":
+                return settings.api_save_strategy(payload), 200
+            if path == "/api/theme":
+                return settings.api_save_theme(payload), 200
+            if path == "/api/box_dom":
+                return settings.api_save_box_dom(payload), 200
+            if path == "/api/box/launch":
+                return settings.api_launch_box(payload), 200
+            if path == "/api/hs_window/align":
+                return settings.api_align_hs_window(payload), 200
+            if path == "/api/selfcheck":
+                return system.api_selfcheck(force=True), 200
+            if path == "/api/env/install":
+                return system.api_env_install(payload)
+            if path == "/api/macos/request_permissions":
+                return system.api_macos_request_permissions(payload), 200
+            if path == "/api/stats/reset":
+                return settings.api_stats_reset(payload), 200
+            if path == "/api/serve/stop":
+                return system.api_serve_stop(payload)
+            if path == "/api/training/plan":
+                return training.api_training_plan(payload), 200
+            if path == "/api/training/deck/validate":
+                return training.api_training_deck_validate(payload), 200
+            if path == "/api/training/deck/preview":
+                return training.api_training_deck_preview(payload), 200
+            if path == "/api/training/start":
+                return training.api_training_start(payload)
+            if path == "/api/training/pause":
+                return training.api_training_pause(payload), 200
+            if path == "/api/training/resume":
+                return training.api_training_resume(payload)
+            if path == "/api/training/stop":
+                return training.api_training_stop(payload), 200
+            if path == "/api/training/cuda/install":
+                return training.api_training_cuda_install(payload)
+            if path == "/api/evaluation/start":
+                return training.api_evaluation_start(payload)
+            if path == "/api/evaluation/curve_batch":
+                return training.api_evaluation_curve_batch(payload)
+            if path == "/api/evaluation/stop":
+                return training.api_evaluation_stop(payload), 200
+            if path == "/api/models/rename":
+                return training.api_models_rename(payload)
+            if path == "/api/models/activate":
+                return training.api_models_activate(payload)
+            if path == "/api/models/revert_official":
+                return training.api_models_revert_official(payload)
+            if path == "/api/models/reveal":
+                return training.api_models_reveal(payload), 200
+            if path == "/api/models/import":
+                return training.api_models_import(
+                    filename=str(payload.get("filename") or _q_first(q, "filename")),
+                    custom_name=str(payload.get("name") or _q_first(q, "name")),
+                    file_path=str(payload.get("file_path") or ""),
+                    content_base64=str(payload.get("content_base64") or ""),
+                )
+            if path == "/api/models/prepare_export":
+                return training.api_models_prepare_export(payload)
+            if path == "/api/plugins/mount_dir":
+                return plugins.api_plugins_mount_dir(payload)
+            if path == "/api/plugins/import_zip":
+                return plugins.api_plugins_import_zip(payload)
+            if path == "/api/plugins/mount_http":
+                return plugins.api_plugins_mount_http(payload)
+            if path == "/api/plugins/reload":
+                return plugins.api_plugins_reload(payload)
+            if path == "/api/plugins/remove":
+                return plugins.api_plugins_remove(payload)
+            return {"ok": False, "error": f"未知接口: POST {path}"}, 404
+
+        return {"ok": False, "error": f"不支持的方法: {verb}"}, 405
+    except Exception as exc:
+        hs_logging.log_exception("桌面引擎未捕获异常", emit_fn=state.log)
+        return {"ok": False, "error": str(exc)}, 500
+
+
+def _start_background_services() -> None:
+    os.chdir(state.ROOT)
+    state.SERVER_STARTED_AT = time.time()
+    if sys.platform == "win32":
+        try:
+            from hshelm_operator.viewport import display_mapping
+
+            display_mapping.dpi_aware()
+        except Exception:
+            pass
+        for _mod in (
+            "pywintypes",
+            "pythoncom",
+            "win32api",
+            "win32gui",
+            "win32con",
+            "win32process",
+            "win32com.client",
+        ):
+            try:
+                __import__(_mod)
+            except Exception:
+                pass
+
+    def _on_posix_term(_signum, _frame):
+        threading.Thread(target=system.self_shutdown, args=(False,), name="hs-sigterm", daemon=True).start()
+
+    for sig_name in ("SIGTERM", "SIGHUP"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, _on_posix_term)
+            except Exception:
+                pass
+
+    parent_pid_raw = (
+        os.environ.get("HEARTHSTONEHELM_PARENT_PID") or os.environ.get("HEARTHHELM_PARENT_PID") or ""
+    ).strip()
+    if parent_pid_raw.isdigit() and int(parent_pid_raw) > 1:
+        watch_ppid = int(parent_pid_raw)
+
+        def _parent_watchdog() -> None:
+            try:
+                import psutil
+            except Exception:
+                return
+            while True:
+                time.sleep(2.5)
+                try:
+                    if not psutil.pid_exists(watch_ppid):
+                        system.self_shutdown(keep_intent=False)
+                        return
+                except Exception:
+                    pass
+
+        threading.Thread(target=_parent_watchdog, name="hs-parent-watchdog", daemon=True).start()
+
+    cfg = state.load_config()
+    state.apply_constants(cfg.get("name") or "", cfg.get("log_root") or "")
+    threading.Thread(target=automation.stage_monitor_loop, name="hs-stage", daemon=True).start()
+    resident.bind_resident()
+    automation.register_hotkey()
+    threading.Thread(target=automation.hearthstone_foreground_guard, name="hs-fg-guard", daemon=True).start()
+    system.start_selfcheck_async()
+
+    def _deferred_startup() -> None:
+        try:
+            from hshelm_sim_pilot.planner import ensure_hearthstone_logging
+
+            hs_log_status = ensure_hearthstone_logging()
+            if hs_log_status.get("log_config_changed") or hs_log_status.get("client_config_changed"):
+                state.log("SYS", "已自动写入炉石日志配置（Power/LoadingScreen/Decks）；若炉石正在运行，重启后生效。")
+        except Exception as exc:
+            state.log("WARN", f"自动配置炉石日志失败（不影响已配置环境）：{exc}")
+        try:
+            schedule.boot_resume_schedule()
+        except Exception as exc:
+            state.log("WARN", f"恢复定时任务失败：{exc}")
+
+    threading.Thread(target=_deferred_startup, name="hs-deferred-boot", daemon=True).start()
+    hs_logging.write_runtime_log(state.RUNTIME_LOG, "SYS", "桌面引擎已启动（无端口 JSON-RPC stdio 模式）")
+
+
+def serve_stdio() -> int:
+    """Run the portless UTF-8 NDJSON JSON-RPC worker on stdin/stdout."""
+    # 1. Isolate fd 1 strictly for JSON-RPC frames BEFORE any prints happen!
+    proto_fd = os.dup(1)
+    os.dup2(2, 1)
+    proto_out = os.fdopen(proto_fd, "wb", buffering=0)
+    write_lock = threading.Lock()
+
+    if hasattr(sys.stderr, "reconfigure"):
+        try:
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    sys.stdout = sys.stderr
+
+    def _send_frame(obj: dict[str, Any]) -> None:
+        raw = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        with write_lock:
+            proto_out.write(raw)
+            proto_out.flush()
+
+    _start_background_services()
+    _send_frame({"type": "ready", "pid": os.getpid(), "version": version.version_info()})
+
+    pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="hs-rpc")
+
+    def _handle_one(req: dict[str, Any]) -> None:
+        req_id = req.get("id")
+        try:
+            data, status = dispatch_request(
+                method=str(req.get("method") or "GET"),
+                raw_path=str(req.get("path") or ""),
+                query=req.get("query") if isinstance(req.get("query"), dict) else None,
+                body=req.get("body") if isinstance(req.get("body"), dict) else None,
+            )
+            _send_frame({"id": req_id, "ok": True, "status": int(status), "data": data})
+        except Exception as exc:
+            _send_frame(
+                {"id": req_id, "ok": False, "status": 500, "data": {"ok": False, "error": str(exc)}}
+            )
+
+    stdin_buf = sys.stdin.buffer
+    try:
+        while True:
+            raw_line = stdin_buf.readline()
+            if not raw_line:
+                break
+            text = raw_line.decode("utf-8", errors="replace").strip()
+            if not text:
+                continue
+            try:
+                req = json.loads(text)
+            except Exception as exc:
+                _send_frame({"id": None, "ok": False, "status": 400, "data": {"ok": False, "error": f"JSON 解析失败: {exc}"}})
+                continue
+            if not isinstance(req, dict):
+                continue
+            path = str(req.get("path") or "")
+            if path in ("/api/cancel", "/api/serve/stop"):
+                # Priority lane so emergency stop NEVER queues behind slow calls
+                threading.Thread(target=_handle_one, args=(req,), name="hs-rpc-priority", daemon=True).start()
+            else:
+                pool.submit(_handle_one, req)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+        system.self_shutdown(keep_intent=False)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(serve_stdio())

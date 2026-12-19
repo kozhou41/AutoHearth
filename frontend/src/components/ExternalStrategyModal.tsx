@@ -1,15 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  Alert,
   App as AntdApp,
   Button,
   Input,
   InputNumber,
   Modal,
   Popconfirm,
-  Select,
   Space,
-  Switch,
   Tabs,
   Tag,
   Typography,
@@ -18,18 +15,15 @@ import {
   ArrowsClockwise,
   CheckCircle,
   CloudArrowUp,
-  Copy,
   FolderOpen,
   Globe,
   PlugsConnected,
-  Robot,
   Trash,
 } from '@phosphor-icons/react';
 import { api } from '../api';
 import type {
   BuiltinRuleStrategyItem,
   ExternalPluginItem,
-  McpHostingState,
   PluginsOverviewResponse,
 } from '../types';
 
@@ -67,33 +61,17 @@ export const ExternalStrategyModal: React.FC<ExternalStrategyModalProps> = ({
   const [httpTimeoutMs, setHttpTimeoutMs] = useState<number>(4000);
   const [httpDeckName, setHttpDeckName] = useState<string>('');
 
-  const [fallbackStrategy, setFallbackStrategy] = useState<string>('rule:tempo');
-  const [softRopeSec, setSoftRopeSec] = useState<number>(20);
-  const [hardRopeSec, setHardRopeSec] = useState<number>(10);
-  const [recordMatches, setRecordMatches] = useState<boolean>(false);
-  const [copiedMcpJson, setCopiedMcpJson] = useState<boolean>(false);
-
-  const syncFromOverview = (data: PluginsOverviewResponse) => {
-    setOverview(data);
-    if (data.mcp_hosting) {
-      setFallbackStrategy(data.mcp_hosting.fallback_strategy || 'rule:tempo');
-      setSoftRopeSec(Number(data.mcp_hosting.soft_rope_sec ?? 20));
-      setHardRopeSec(Number(data.mcp_hosting.hard_rope_sec ?? 10));
-      setRecordMatches(Boolean(data.mcp_hosting.record_matches));
-    }
-  };
-
   const fetchOverview = async () => {
     setLoading(true);
     try {
       const res = await api.getPlugins();
       if (res.ok) {
-        syncFromOverview(res);
+        setOverview(res);
       } else if (res.error) {
         message.error(res.error);
       }
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '加载外部策略中心失败');
+      message.error(err instanceof Error ? err.message : '加载开放策略中心失败');
     } finally {
       setLoading(false);
     }
@@ -107,30 +85,12 @@ export const ExternalStrategyModal: React.FC<ExternalStrategyModalProps> = ({
 
   const plugins: ExternalPluginItem[] = overview?.plugins || [];
   const builtinRules: BuiltinRuleStrategyItem[] = overview?.builtin_rules || [];
-  const mcpState: McpHostingState | undefined = overview?.mcp_hosting;
 
-  const mcpConfigString = useMemo(() => {
-    if (mcpState?.mcp_config_json) {
-      return JSON.stringify(mcpState.mcp_config_json, null, 2);
-    }
-    const origin =
-      typeof window !== 'undefined' && window.location.protocol.startsWith('http')
-        ? window.location.origin
-        : '';
-    return JSON.stringify(
-      {
-        mcpServers: {
-          'hshelm-mcp': {
-            command: 'python3',
-            args: ['-m', 'hshelm_operator.mcp.gateway'],
-            env: { HSHELM_WEB_URL: mcpState?.server_url || origin, PYTHONUTF8: '1' },
-          },
-        },
-      },
-      null,
-      2
-    );
-  }, [mcpState]);
+  const handleBrowseLocalDir = async () => {
+    if (!window.hsDesktop?.pickDirectory) return;
+    const picked = await window.hsDesktop.pickDirectory('选择包含 hshelm.toml 的本地策略目录');
+    if (picked) setLocalDirPath(picked);
+  };
 
   const handleMountLocalDir = async () => {
     const trimmed = localDirPath.trim();
@@ -145,7 +105,7 @@ export const ExternalStrategyModal: React.FC<ExternalStrategyModalProps> = ({
         message.error(res.error || '挂载本地目录失败');
         return;
       }
-      syncFromOverview(res);
+      setOverview(res);
       message.success(res.message || '本地策略已挂载（独立子进程隔离运行）');
       await onRefreshStatus();
       setActiveTab('mounted');
@@ -167,7 +127,7 @@ export const ExternalStrategyModal: React.FC<ExternalStrategyModalProps> = ({
         message.error(res.error || '导入压缩包失败');
         return;
       }
-      syncFromOverview(res);
+      setOverview(res);
       message.success(res.message || `已安全导入并挂载 ${file.name}`);
       await onRefreshStatus();
       setActiveTab('mounted');
@@ -197,7 +157,7 @@ export const ExternalStrategyModal: React.FC<ExternalStrategyModalProps> = ({
         message.error(res.error || '挂载远程策略失败');
         return;
       }
-      syncFromOverview(res);
+      setOverview(res);
       message.success(res.message || '远程 HTTP 策略已挂载');
       await onRefreshStatus();
       setActiveTab('mounted');
@@ -232,49 +192,13 @@ export const ExternalStrategyModal: React.FC<ExternalStrategyModalProps> = ({
         message.error(res.error || '卸载失败');
         return;
       }
-      syncFromOverview(res);
+      setOverview(res);
       message.success(res.message || '已卸载外部策略');
       await onRefreshStatus();
     } finally {
       setBusyKey(null);
     }
   };
-
-  const handleSaveMcp = async (activate = false) => {
-    setBusyKey(activate ? 'activate_mcp' : 'save_mcp');
-    try {
-      const res = await api.saveMcpConfig({
-        fallback_strategy: fallbackStrategy,
-        soft_rope_sec: softRopeSec,
-        hard_rope_sec: Math.min(hardRopeSec, softRopeSec),
-        record_matches: recordMatches,
-      });
-      if (!res.ok) {
-        message.error(res.error || '保存 MCP 配置失败');
-        return;
-      }
-      if (activate) {
-        await onSelectStrategy('mcp:agent');
-        message.success('已切换为「MCP 智能体托管（五层防烧绳）」');
-      } else {
-        message.success(res.message || '已更新 MCP 防烧绳配置');
-      }
-      await fetchOverview();
-      await onRefreshStatus();
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const fallbackOptions = useMemo(() => {
-    const opts = builtinRules.map((r) => ({ value: r.key, label: `内置规则 · ${r.label}` }));
-    for (const p of plugins) {
-      if (p.key.startsWith('ext:')) {
-        opts.push({ value: p.key, label: `外部策略 · ${p.name}` });
-      }
-    }
-    return opts;
-  }, [builtinRules, plugins]);
 
   return (
     <Modal
@@ -285,7 +209,7 @@ export const ExternalStrategyModal: React.FC<ExternalStrategyModalProps> = ({
       title={
         <Space size={8}>
           <PlugsConnected size={18} weight="bold" style={{ color: 'var(--hs-accent)' }} />
-          <span>开放策略中心（本地插件 / 远程 HTTP / MCP 智能体）</span>
+          <span>开放策略中心（本地插件 / 远程 HTTP / 内置规则）</span>
         </Space>
       }
     >
@@ -425,6 +349,11 @@ export const ExternalStrategyModal: React.FC<ExternalStrategyModalProps> = ({
                       onChange={(e) => setLocalDirPath(e.target.value)}
                       placeholder="/path/to/my-hearthstone-bot"
                     />
+                    {typeof window !== 'undefined' && window.hsDesktop?.pickDirectory && (
+                      <Button onClick={() => void handleBrowseLocalDir()}>
+                        浏览…
+                      </Button>
+                    )}
                     <Button
                       type="primary"
                       icon={<FolderOpen size={14} />}
@@ -509,96 +438,6 @@ export const ExternalStrategyModal: React.FC<ExternalStrategyModalProps> = ({
                     挂载远程策略并启用
                   </Button>
                 </div>
-              </div>
-            ),
-          },
-          {
-            key: 'mcp',
-            label: 'MCP 智能体托管',
-            children: (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <Alert
-                  type="info"
-                  showIcon
-                  message="五层防烧绳双脑协同（对手回合预热 + 整回合队列 + 琐碎秒结 + AUTO_FINISH + 双水位熔断）"
-                />
-                <Space wrap size={12}>
-                  <div>
-                    <Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
-                      防烧绳本地快策略兜底
-                    </Text>
-                    <Select
-                      style={{ width: 220 }}
-                      value={fallbackStrategy}
-                      onChange={setFallbackStrategy}
-                      options={fallbackOptions}
-                    />
-                  </div>
-                  <div>
-                    <Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
-                      软预警水位 (秒)
-                    </Text>
-                    <InputNumber
-                      min={10}
-                      max={50}
-                      value={softRopeSec}
-                      onChange={(v) => setSoftRopeSec(Number(v || 20))}
-                    />
-                  </div>
-                  <div>
-                    <Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
-                      硬接管水位 (秒)
-                    </Text>
-                    <InputNumber
-                      min={5}
-                      max={35}
-                      value={hardRopeSec}
-                      onChange={(v) => setHardRopeSec(Number(v || 10))}
-                    />
-                  </div>
-                  <div>
-                    <Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
-                      录制 .jsonl.zst 轨迹
-                    </Text>
-                    <Switch checked={recordMatches} onChange={setRecordMatches} />
-                  </div>
-                </Space>
-
-                <Space>
-                  <Button
-                    loading={busyKey === 'save_mcp'}
-                    onClick={() => void handleSaveMcp(false)}
-                  >
-                    保存配置
-                  </Button>
-                  <Button
-                    type="primary"
-                    icon={<Robot size={15} />}
-                    disabled={disabled}
-                    loading={busyKey === 'activate_mcp'}
-                    onClick={() => void handleSaveMcp(true)}
-                  >
-                    启用 MCP 智能体托管
-                  </Button>
-                  <Button
-                    icon={<Copy size={14} />}
-                    onClick={async () => {
-                      await navigator.clipboard.writeText(mcpConfigString);
-                      setCopiedMcpJson(true);
-                      message.success('已复制 hshelm-mcp JSON 配置');
-                      window.setTimeout(() => setCopiedMcpJson(false), 1800);
-                    }}
-                  >
-                    {copiedMcpJson ? '已复制' : '复制 MCP 配置 JSON'}
-                  </Button>
-                </Space>
-
-                <Input.TextArea
-                  readOnly
-                  value={mcpConfigString}
-                  autoSize={{ minRows: 6, maxRows: 10 }}
-                  style={{ fontFamily: 'monospace', fontSize: 12 }}
-                />
               </div>
             ),
           },

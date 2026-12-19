@@ -18,8 +18,8 @@ LEGACY_HAND_OR_BOARD_CARD_IDS = frozenset({"CATA_161"})
 clear_legacy_cache()
 
 try:
-    from hshelm_operator.paths import resolve_runtime_dir as _resolve_runtime_dir
-    with (_resolve_runtime_dir() / "cards.json").open("rb"):
+    from hshelm_operator.paths import resolve_cards_json_path as _resolve_cards_json_path
+    with _resolve_cards_json_path().open("rb"):
         _data_unavailable = False
 except OSError:
     _data_unavailable = True

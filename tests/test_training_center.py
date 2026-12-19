@@ -14,17 +14,18 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-import config
-from hslegend.adapters.hearthpilot.deck_utils import (
+from hshelm_operator.actuator import fsm_action
+from hshelm_operator.core.log_tail import log_page
+from hshelm_operator.perception import config
+from hshelm_sim_pilot import training_worker
+from hshelm_sim_pilot.deck_utils import (
     decode_deckstring,
     list_builtin_decks,
     parse_pasted_decks,
     preview_builtin_or_custom_deck,
 )
-from hslegend.adapters.hearthpilot.planner import PROJECT_ROOT
-from hslegend.adapters.hearthpilot.training_service import HearthPilotTrainingService
-from hslegend.adapters.hearthpilot import training_worker
-from hslegend.log_tail import log_page
+from hshelm_sim_pilot.planner import DEFAULT_PILOT_ROOT, PROJECT_ROOT
+from hshelm_sim_pilot.training_service import HearthPilotTrainingService
 
 
 USER_BURN_MAGE_PASTE = """### 直伤法
@@ -105,7 +106,7 @@ def _write_fake_autostone_pt(target: Path) -> None:
 
 def test_training_plan_and_model_lifecycle(tmp_path, monkeypatch):
     # Setup isolated workspace root with official checkpoint
-    monkeypatch.syspath_prepend(str(PROJECT_ROOT / "HearthPilot" / "exp"))
+    monkeypatch.syspath_prepend(str(DEFAULT_PILOT_ROOT / "exp"))
     from train_autostone import AutoConfig, AutoStoneNet, save_checkpoint
 
     model_config = AutoConfig(sem_dim=8, emb_dim=8, d_model=8, n_heads=2, ffn_dim=16,
@@ -117,12 +118,12 @@ def test_training_plan_and_model_lifecycle(tmp_path, monkeypatch):
     save_checkpoint(official_pt, tiny_checkpoint, vocab)
 
     monkeypatch.setattr(
-        "hslegend.adapters.hearthpilot.training_service.resolve_hearthpilot_paths",
+        "hshelm_sim_pilot.training_service.resolve_hearthpilot_paths",
         lambda: {
             "pilot_root": tmp_path / "HearthPilot",
-            "exp_dir": PROJECT_ROOT / "HearthPilot" / "exp",
-            "worker_dll": PROJECT_ROOT / "HearthPilot" / "exp" / "bin" / "Release" / "net10.0" / "Experiment.dll",
-            "decks_file": PROJECT_ROOT / "HearthPilot" / "exp" / "standard-decks-v3722.json",
+            "exp_dir": DEFAULT_PILOT_ROOT / "exp",
+            "worker_dll": DEFAULT_PILOT_ROOT / "exp" / "bin" / "Release" / "net10.0" / "Experiment.dll",
+            "decks_file": DEFAULT_PILOT_ROOT / "exp" / "standard-decks-v3722.json",
             "dotnet_bin": "/usr/local/bin/dotnet",
             "checkpoint": str(official_pt),
         },
@@ -133,9 +134,9 @@ def test_training_plan_and_model_lifecycle(tmp_path, monkeypatch):
         "save_hearthpilot_settings",
         lambda patch: saved_hp_cfg.update(patch) or dict(saved_hp_cfg),
     )
-    monkeypatch.setitem(sys.modules, "FSM_action", SimpleNamespace(_decision_engine=None))
+    monkeypatch.setattr(fsm_action, "_decision_engine", None)
     monkeypatch.setattr(
-        "hslegend.adapters.hearthpilot.planner.HearthPilotPlanner.start_client",
+        "hshelm_sim_pilot.planner.HearthPilotPlanner.start_client",
         lambda paths: SimpleNamespace(stop=lambda: None),
     )
 
@@ -287,14 +288,14 @@ def test_failed_live_reload_keeps_previous_inference_setting(tmp_path, monkeypat
         raise RuntimeError("candidate could not start")
 
     engine = SimpleNamespace(reload_checkpoint=fail_reload)
-    monkeypatch.setitem(sys.modules, "FSM_action", SimpleNamespace(_decision_engine=engine))
+    monkeypatch.setattr(fsm_action, "_decision_engine", engine)
     with pytest.raises(RuntimeError, match="candidate could not start"):
         svc.activate_inference_model(model["id"])
     assert settings["checkpoint"] == "previous.pt"
 
 
 def test_incomplete_checkpoint_is_rejected_at_import(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(PROJECT_ROOT / "HearthPilot" / "exp"))
+    monkeypatch.syspath_prepend(str(DEFAULT_PILOT_ROOT / "exp"))
     candidate = tmp_path / "incomplete.pt"
     _write_fake_autostone_pt(candidate)
     svc = HearthPilotTrainingService(project_root=tmp_path)
@@ -303,7 +304,7 @@ def test_incomplete_checkpoint_is_rejected_at_import(tmp_path, monkeypatch):
 
 
 def test_paired_evaluation_uses_same_available_opponent_for_both_models(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(PROJECT_ROOT / "HearthPilot" / "exp"))
+    monkeypatch.syspath_prepend(str(DEFAULT_PILOT_ROOT / "exp"))
     import train_autostone as ta
 
     checkpoint = tmp_path / "model.pt"
@@ -317,7 +318,7 @@ def test_paired_evaluation_uses_same_available_opponent_for_both_models(tmp_path
 
     monkeypatch.setattr(training_worker, "_run_dotnet_with_live_progress", duel)
     training_worker.run_paired_evaluation(
-        dict(eval_dir=tmp_path, exp_dir=PROJECT_ROOT / "HearthPilot" / "exp",
+        dict(eval_dir=tmp_path, exp_dir=DEFAULT_PILOT_ROOT / "exp",
              before_checkpoint=checkpoint, after_checkpoint=checkpoint,
              dotnet_bin="dotnet", worker_dll="Experiment.dll",
              decks_file="decks.json", device="cpu", games_per_model=4),
@@ -328,7 +329,7 @@ def test_paired_evaluation_uses_same_available_opponent_for_both_models(tmp_path
 
 
 def test_paired_report_uses_intersection_even_when_paired_wins_are_zero(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(PROJECT_ROOT / "HearthPilot" / "exp"))
+    monkeypatch.syspath_prepend(str(DEFAULT_PILOT_ROOT / "exp"))
     import train_autostone as ta
 
     checkpoint = tmp_path / "model.pt"
@@ -347,7 +348,7 @@ def test_paired_report_uses_intersection_even_when_paired_wins_are_zero(tmp_path
 
     monkeypatch.setattr(training_worker, "_run_dotnet_with_live_progress", duel)
     training_worker.run_paired_evaluation(
-        dict(eval_dir=tmp_path, exp_dir=PROJECT_ROOT / "HearthPilot" / "exp",
+        dict(eval_dir=tmp_path, exp_dir=DEFAULT_PILOT_ROOT / "exp",
              before_checkpoint=checkpoint, after_checkpoint=checkpoint,
              dotnet_bin="dotnet", worker_dll="Experiment.dll",
              decks_file="decks.json", device="cpu", games_per_model=4),
@@ -377,7 +378,7 @@ def test_only_one_job_can_enter_worker_startup(tmp_path, monkeypatch):
     real_popen = subprocess.Popen
 
     def launch(*args, **kwargs):
-        if not any(m in args[0] for m in ("hshelm_sim_pilot.training_worker", "hslegend.adapters.hearthpilot.training_worker")):
+        if not any(m in args[0] for m in ("hshelm_sim_pilot.training_worker", "hshelm_sim_pilot.training_worker")):
             return real_popen(*args, **kwargs)
         launches.append(args)
         if len(launches) == 1:
@@ -385,7 +386,7 @@ def test_only_one_job_can_enter_worker_startup(tmp_path, monkeypatch):
             assert release.wait(5)
         return SimpleNamespace()
 
-    monkeypatch.setattr("hslegend.adapters.hearthpilot.training_service.subprocess.Popen", launch)
+    monkeypatch.setattr("hshelm_sim_pilot.training_service.subprocess.Popen", launch)
     params = {"start_model_id": "model", "budget_minutes": 2, "mode": "online"}
     with ThreadPoolExecutor() as executor:
         pending = executor.submit(svc.start_training, params)
@@ -405,7 +406,7 @@ def test_learning_curve_uses_matching_benchmarks_for_saved_rounds(tmp_path, monk
     official_pt = tmp_path / "HearthPilot" / "checkpoints" / "hearthpilot-r12a-eotv3-mild-18k.pt"
     official_pt.parent.mkdir(parents=True, exist_ok=True)
     official_pt.write_bytes(b"pt")
-    from hslegend.adapters.hearthpilot import training_service as ts_mod
+    from hshelm_sim_pilot import training_service as ts_mod
     real_paths = ts_mod.resolve_hearthpilot_paths()
     monkeypatch.setattr(
         ts_mod,
@@ -467,7 +468,7 @@ def test_round_comparison_uses_saved_matchups_and_500_games(monkeypatch, tmp_pat
         "online_ready": True, "hardware": {"device": "mps"},
     })
     monkeypatch.setattr(svc, "_watch_eval_process", lambda *_: None)
-    monkeypatch.setattr("hslegend.adapters.hearthpilot.training_service.subprocess.Popen", lambda *a, **k: SimpleNamespace())
+    monkeypatch.setattr("hshelm_sim_pilot.training_service.subprocess.Popen", lambda *a, **k: SimpleNamespace())
     result = svc.start_evaluation({
         "before_model_id": f"{parent_id}:round:1", "after_model_id": parent_id,
         "scope": "run", "games_per_model": 500,
@@ -572,7 +573,7 @@ def test_delete_protects_active_model_and_checkpoint_used_by_evaluation(tmp_path
     target.touch()
     model_id = "run:in-use"
     (run / "run_meta.json").write_text(json.dumps({"model_id": model_id, "completed_rounds": 2}))
-    from hslegend.adapters.hearthpilot import training_service as module
+    from hshelm_sim_pilot import training_service as module
     actual_paths = module.resolve_hearthpilot_paths()
     monkeypatch.setattr(module, "resolve_hearthpilot_paths", lambda: {**actual_paths, "checkpoint": target})
     with pytest.raises(RuntimeError, match="推理"):
@@ -655,7 +656,7 @@ def test_prune_intermediate_checkpoints_preserves_milestones_pool_and_learning_c
     official_pt = tmp_path / "HearthPilot" / "checkpoints" / "hearthpilot-r12a-eotv3-mild-18k.pt"
     official_pt.parent.mkdir(parents=True, exist_ok=True)
     official_pt.write_bytes(b"pt")
-    from hslegend.adapters.hearthpilot import training_service as ts_mod
+    from hshelm_sim_pilot import training_service as ts_mod
     real_paths = ts_mod.resolve_hearthpilot_paths()
     monkeypatch.setattr(
         ts_mod,
@@ -937,7 +938,7 @@ def test_list_training_and_evaluation_jobs_and_detail_endpoints(tmp_path):
 def test_online_training_worker_pause_and_resume_preserves_anchor_optimizer_and_seeds(
     tmp_path, monkeypatch
 ):
-    monkeypatch.syspath_prepend(str(PROJECT_ROOT / "HearthPilot" / "exp"))
+    monkeypatch.syspath_prepend(str(DEFAULT_PILOT_ROOT / "exp"))
     import train_autostone as ta
     import autostone_gpu_server as gpu_srv
 
@@ -1007,7 +1008,7 @@ def test_online_training_worker_pause_and_resume_preserves_anchor_optimizer_and_
         "run_id": "run-online-pr",
         "mode": "online",
         "device": "cpu",
-        "exp_dir": str(PROJECT_ROOT / "HearthPilot" / "exp"),
+        "exp_dir": str(DEFAULT_PILOT_ROOT / "exp"),
         "run_dir": str(run_dir),
         "start_checkpoint": str(init_pt),
         "dotnet_bin": "/usr/bin/true",
@@ -1068,7 +1069,7 @@ def test_online_training_worker_pause_and_resume_preserves_anchor_optimizer_and_
 
 
 def test_offline_training_worker_pause_and_resume(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(PROJECT_ROOT / "HearthPilot" / "exp"))
+    monkeypatch.syspath_prepend(str(DEFAULT_PILOT_ROOT / "exp"))
     import train_autostone as ta
 
     model_config = ta.AutoConfig(
@@ -1114,7 +1115,7 @@ def test_offline_training_worker_pause_and_resume(tmp_path, monkeypatch):
         "run_id": "run-offline-pr",
         "mode": "offline",
         "device": "cpu",
-        "exp_dir": str(PROJECT_ROOT / "HearthPilot" / "exp"),
+        "exp_dir": str(DEFAULT_PILOT_ROOT / "exp"),
         "run_dir": str(run_dir),
         "start_checkpoint": str(init_pt),
         "rollout_dir": str(rollout_dir),
@@ -1148,7 +1149,7 @@ def test_offline_training_worker_pause_and_resume(tmp_path, monkeypatch):
 
 
 def test_training_service_pause_reboot_restore_and_resume_same_run(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(PROJECT_ROOT / "HearthPilot" / "exp"))
+    monkeypatch.syspath_prepend(str(DEFAULT_PILOT_ROOT / "exp"))
     from train_autostone import AutoConfig, AutoStoneNet, save_checkpoint
 
     model_config = AutoConfig(
@@ -1161,12 +1162,12 @@ def test_training_service_pause_reboot_restore_and_resume_same_run(tmp_path, mon
     save_checkpoint(official_pt, tiny_net, vocab)
 
     monkeypatch.setattr(
-        "hslegend.adapters.hearthpilot.training_service.resolve_hearthpilot_paths",
+        "hshelm_sim_pilot.training_service.resolve_hearthpilot_paths",
         lambda: {
             "pilot_root": tmp_path / "HearthPilot",
-            "exp_dir": PROJECT_ROOT / "HearthPilot" / "exp",
-            "worker_dll": PROJECT_ROOT / "HearthPilot" / "exp" / "bin" / "Release" / "net10.0" / "Experiment.dll",
-            "decks_file": PROJECT_ROOT / "HearthPilot" / "exp" / "standard-decks-v3722.json",
+            "exp_dir": DEFAULT_PILOT_ROOT / "exp",
+            "worker_dll": DEFAULT_PILOT_ROOT / "exp" / "bin" / "Release" / "net10.0" / "Experiment.dll",
+            "decks_file": DEFAULT_PILOT_ROOT / "exp" / "standard-decks-v3722.json",
             "dotnet_bin": "/usr/local/bin/dotnet",
             "checkpoint": str(official_pt),
         },
@@ -1231,12 +1232,12 @@ emit("completed", ok=True, stopped_by_user=False, stopped_by_budget=False, can_r
     orig_popen = subprocess.Popen
 
     def fake_popen(cmd, *a, **k):
-        if "-m" in cmd and any(m in cmd for m in ("hshelm_sim_pilot.training_worker", "hslegend.adapters.hearthpilot.training_worker")):
+        if "-m" in cmd and any(m in cmd for m in ("hshelm_sim_pilot.training_worker", "hshelm_sim_pilot.training_worker")):
             idx = cmd.index("--job-file")
             return orig_popen([sys.executable, "-u", str(fake_worker_script), "--job-file", cmd[idx + 1]], *a, **k)
         return orig_popen(cmd, *a, **k)
 
-    monkeypatch.setattr("hslegend.adapters.hearthpilot.training_service.subprocess.Popen", fake_popen)
+    monkeypatch.setattr("hshelm_sim_pilot.training_service.subprocess.Popen", fake_popen)
 
     svc = HearthPilotTrainingService(project_root=tmp_path)
     monkeypatch.setattr(svc, "environment_overview", lambda: {
@@ -1464,12 +1465,12 @@ print("__HP_EVENT__" + json.dumps({"type": "eval_completed", "report": report}),
     orig_popen = subprocess.Popen
 
     def fake_popen(cmd, *a, **k):
-        if "-m" in cmd and any(m in cmd for m in ("hshelm_sim_pilot.training_worker", "hslegend.adapters.hearthpilot.training_worker")):
+        if "-m" in cmd and any(m in cmd for m in ("hshelm_sim_pilot.training_worker", "hshelm_sim_pilot.training_worker")):
             idx = cmd.index("--job-file")
             return orig_popen([sys.executable, "-u", str(fake_eval_worker), "--job-file", cmd[idx + 1]], *a, **k)
         return orig_popen(cmd, *a, **k)
 
-    monkeypatch.setattr("hslegend.adapters.hearthpilot.training_service.subprocess.Popen", fake_popen)
+    monkeypatch.setattr("hshelm_sim_pilot.training_service.subprocess.Popen", fake_popen)
     monkeypatch.setattr(svc, "environment_overview", lambda: {
         "online_ready": True, "hardware": {"device": "cpu"},
     })

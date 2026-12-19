@@ -133,11 +133,11 @@ def _load_hero_dbf_tables() -> tuple[dict[int, str], dict[str, int]]:
         return _HERO_CLASS_BY_DBF, _BASE_HERO_DBF_BY_CLASS_CACHE
     class_by_dbf: dict[int, str] = {}
     base_by_class: dict[str, int] = {}
-    cards_file = (
-        ARRIVER_ROOT / "cards.json"
-        if (ARRIVER_ROOT / "cards.json").is_file()
-        else PROJECT_ROOT / "cards.json"
-    )
+    from hshelm_operator.paths import resolve_cards_json_path
+
+    cards_file = resolve_cards_json_path()
+    if not cards_file.is_file():
+        cards_file = ARRIVER_ROOT / "cards.json" if (ARRIVER_ROOT / "cards.json").is_file() else PROJECT_ROOT / "cards.json"
     if cards_file.is_file():
         try:
             raw = json.loads(cards_file.read_text(encoding="utf-8"))

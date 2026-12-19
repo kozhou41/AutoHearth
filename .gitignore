@@ -9,22 +9,14 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 
-# Runtime logs & local user config
+# Runtime logs, plugins, and local user config
 log/
 logs/
-hslegend-arriver/log/
-hslegend-arriver/logs/
-hslegend-arriver/ui_config.json
-hslegend-arriver/cumulative_stats.json
-hslegend-arriver/ui_log_last.txt
-arriver/log/
-arriver/logs/
-arriver/ui_config.json
-arriver/cumulative_stats.json
-arriver/ui_log_last.txt
+plugins/
 ui_config.json
 cumulative_stats.json
 ui_log_last.txt
+cards.json
 data/hearthpilot_training/
 frontend/tsconfig.tsbuildinfo
 
@@ -41,26 +33,20 @@ desktop/node_modules/
 desktop/web-dist/
 desktop/release/
 
-# HearthPilot C# build outputs & downloaded checkpoints
-HearthPilot/**/bin/
-HearthPilot/**/obj/
-HearthPilot/exp/bin/
-HearthPilot/exp/obj/
-HearthPilot/fasterstone/**/bin/
-HearthPilot/fasterstone/**/obj/
-HearthPilot/checkpoints/*.pt
-HearthPilot/checkpoints/*.downloading
-HearthPilot/data/
-HearthPilot/client/config.json
-HearthPilot/client/advisor_trace.log
-
-# OS metadata
-.DS_Store
-Thumbs.db
+# HearthPilot C# build outputs & downloaded checkpoints (submodule inside hshelm-sim-pilot)
+packages/hshelm-sim-pilot/vendor/HearthPilot/**/bin/
+packages/hshelm-sim-pilot/vendor/HearthPilot/**/obj/
+packages/hshelm-sim-pilot/vendor/HearthPilot/checkpoints/*.pt
+packages/hshelm-sim-pilot/vendor/HearthPilot/checkpoints/*.downloading
+packages/hshelm-sim-pilot/vendor/HearthPilot/data/
+packages/hshelm-sim-pilot/vendor/HearthPilot/client/config.json
+packages/hshelm-sim-pilot/vendor/HearthPilot/client/advisor_trace.log
 
 # Open SDK workspace build & runtime artifacts
 packages/**/bin/
 packages/**/obj/
 packages/**/.pytest_cache/
-hslegend-arriver/plugins/
-hslegend-arriver/logs/sdk_trajectories/
+
+# OS metadata
+.DS_Store
+Thumbs.db

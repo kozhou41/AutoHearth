@@ -23,9 +23,13 @@ from hshelm_operator.core.domain import (
     normalize_card_name,
 )
 
-from hshelm_operator.paths import resolve_runtime_dir as _resolve_runtime_dir
+from hshelm_operator.paths import (
+    resolve_card_rules_path as _resolve_card_rules_path,
+    resolve_cards_json_path as _resolve_cards_json_path,
+    resolve_runtime_dir as _resolve_runtime_dir,
+)
 ROOT = _resolve_runtime_dir()
-DEFAULT_RULES_PATH = ROOT / "rules" / "card_rules.json"
+DEFAULT_RULES_PATH = _resolve_card_rules_path()
 
 _CHOOSE_IN_HAND = re.compile(
     r"选择[^，。；\n]{0,6}?手牌中(?:的)?一(?:张|个)"
@@ -515,7 +519,7 @@ class JsonCardSemantics(JsonCardCatalog):
 
 @lru_cache(maxsize=None)
 def default_card_semantics(
-    cards_path: str | os.PathLike[str] = ROOT / "cards.json",
+    cards_path: str | os.PathLike[str] = _resolve_cards_json_path(),
     rules_path: str | os.PathLike[str] = DEFAULT_RULES_PATH,
 ) -> JsonCardSemantics:
     return JsonCardSemantics(cards_path, rules_path=rules_path)

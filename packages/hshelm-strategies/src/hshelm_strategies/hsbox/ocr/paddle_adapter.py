@@ -281,7 +281,7 @@ class PaddleOcrAdapter:
                 image)
         if self._auto_memory_guard:
             try:
-                import memory_watch
+                from hshelm_operator.guardian import memory_watch
                 memory_watch.maybe_recycle(
                     on_shrink=self.shrink_memory,
                     on_recycle=self.reload,

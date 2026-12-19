@@ -1136,7 +1136,7 @@ class HearthPilotTrainingService:
         with self._model_switch_lock:
             if not ckpt_path.is_file():
                 raise ValueError("所选权重已被删除，请重新选择。")
-            import FSM_action
+            from hshelm_operator.actuator import fsm_action as FSM_action
 
             engine = getattr(FSM_action, "_decision_engine", None)
             reloaded = None

@@ -197,7 +197,7 @@ class StableRecommendationReader:
             return 1.0
         if width <= 0 or height <= 0:
             return 1.0
-        from display_mapping import REFERENCE_CLIENT
+        from hshelm_operator.viewport.display_mapping import REFERENCE_CLIENT
 
         factor = max(REFERENCE_CLIENT[0] / width, REFERENCE_CLIENT[1] / height)
         if factor <= 1.0:

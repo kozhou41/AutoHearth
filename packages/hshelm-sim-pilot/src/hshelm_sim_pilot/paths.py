@@ -7,12 +7,14 @@ import shutil
 from pathlib import Path
 from typing import Optional
 
+_PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+
 
 def resolve_workspace_roots() -> tuple[Path, Path, Path]:
-    """Return `(PROJECT_ROOT, ARRIVER_ROOT, DEFAULT_PILOT_ROOT)`.
+    """Return `(PROJECT_ROOT, RUNTIME_ROOT, DEFAULT_PILOT_ROOT)`.
 
     Works identically across:
-    - Development monorepo (`packages/hshelm-sim-pilot/src/...`)
+    - Development monorepo (`packages/hshelm-sim-pilot/vendor/HearthPilot`)
     - Packaged Electron `runtime-workspace`
     - Standalone installs via `HSHELM_PROJECT_ROOT` / `HSHELM_PILOT_DIR`
     """
@@ -22,27 +24,35 @@ def resolve_workspace_roots() -> tuple[Path, Path, Path]:
     if project_root is None:
         here = Path(__file__).resolve()
         for parent in here.parents:
-            if (parent / "HearthPilot").is_dir() or (parent / "hslegend-arriver").is_dir():
+            if (parent / "packages" / "hshelm-sim-pilot").is_dir():
+                project_root = parent
+                break
+            if (parent / "HearthPilot").is_dir() or (parent / "desktop").is_dir():
                 project_root = parent
                 break
     if project_root is None:
         project_root = Path.cwd().resolve()
 
-    arriver_root = project_root / "hslegend-arriver"
-    if not arriver_root.is_dir() and (project_root / "arriver").is_dir():
-        arriver_root = project_root / "arriver"
+    env_home = os.environ.get("HSHELM_HOME", "").strip()
+    runtime_root = Path(env_home).expanduser().resolve() if env_home else project_root
 
     env_pilot = os.environ.get("HSHELM_PILOT_DIR", "").strip()
+    vendor_pilot = project_root / "packages" / "hshelm-sim-pilot" / "vendor" / "HearthPilot"
+    pkg_vendor_pilot = _PACKAGE_ROOT / "vendor" / "HearthPilot"
     if env_pilot:
         pilot_root = Path(env_pilot).expanduser().resolve()
+    elif vendor_pilot.is_dir():
+        pilot_root = vendor_pilot
+    elif pkg_vendor_pilot.is_dir():
+        pilot_root = pkg_vendor_pilot
     elif (project_root / "HearthPilot").is_dir():
         pilot_root = project_root / "HearthPilot"
     elif (project_root / "hearthpilot").is_dir():
         pilot_root = project_root / "hearthpilot"
     else:
-        pilot_root = project_root / "HearthPilot"
+        pilot_root = vendor_pilot
 
-    return project_root, arriver_root, pilot_root
+    return project_root, runtime_root, pilot_root
 
 
 def resolve_dotnet_cli() -> Optional[str]:

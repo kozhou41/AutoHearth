@@ -7,5 +7,6 @@ MIT-licensed real Hearthstone live operation SDK (zero PyTorch, zero .NET, zero 
 - `actuator/`: Real human-like Bezier mouse (`click_driver` + 10-module `humanization`), match FSM (`fsm_action`), manual controller, lobby entry, and `OperationLayer`.
 - `guardian/`: Real surrender rules, Hearthstone liveness & auto-restart, memory watch, diagnostics, and self-check.
 - `runtime/`: `HearthstoneLiveEnv`, deadlock-free `SubprocessStrategyRunner` (dedicated stderr drain thread + strict `req_id` matching), `RemoteHttpStrategyRunner`, `PluginRegistryManager`, `ProtocolEngineBridge`, and Chromium-safe `pick_safe_port`.
-- `mcp/`: Unified MCP server combining `hsctl` diagnostic tools with 5-layer anti-rope live gameplay control (`hs_wait_decision`, `hs_peek_opponent_turn`, `hs_submit_turn_plan`, `hs_match_control`).
-- `cli.py`: `hshelm` CLI (`play`, `mcp`, `inspect-plugin`, `replay-log`, `safe-port`, `doctor`).
+- `telemetry/`: Structured battle logs, live action feed, log classifier, and persistent cumulative stats.
+- `assets/`: Packaged `cards.json`, `card_rules.json`, and UI template images.
+- `cli.py`: `hshelm` CLI (`play`, `inspect-plugin`, `replay-log`, `safe-port`, `doctor`).

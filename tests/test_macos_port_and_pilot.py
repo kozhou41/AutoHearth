@@ -29,26 +29,24 @@ import numpy as np
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-ARRIVER_ROOT = REPO_ROOT / "hslegend-arriver"
 SCRIPTS_ROOT = REPO_ROOT / "scripts"
-for _p in (str(ARRIVER_ROOT), str(ARRIVER_ROOT / "src"), str(SCRIPTS_ROOT)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-import _srcpath  # noqa: F401,E402
+if str(SCRIPTS_ROOT) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_ROOT))
 
-import click as hs_click  # noqa: E402
-import display_mapping  # noqa: E402
-from fsm_runtime import concede as fsm_concede  # noqa: E402
-from hslegend.adapters.hearthpilot.planner import (  # noqa: E402
+from hshelm_operator.actuator import click_driver as hs_click  # noqa: E402
+from hshelm_operator.actuator.fsm_runtime import concede as fsm_concede  # noqa: E402
+from hshelm_operator.core.adapters.input.humanization.targeting import HAND_CARD_X, hand_card_box  # noqa: E402
+from hshelm_operator.core.adapters.platform import macos as mac_plat  # noqa: E402
+from hshelm_operator.core.domain.recommendation import ActionKind, ProposedAction, SlotRef  # noqa: E402
+from hshelm_operator.core.operation_api import DecisionEnginePort, OperationLayer  # noqa: E402
+from hshelm_operator.viewport import display_mapping  # noqa: E402
+from hshelm_sim_pilot.planner import (  # noqa: E402
+    DEFAULT_PILOT_ROOT,
     HearthPilotPlanner,
     list_strategy_labels,
     probe_hearthpilot_environment,
 )
-from hslegend.adapters.input.humanization.targeting import HAND_CARD_X, hand_card_box  # noqa: E402
-from hslegend.adapters.platform import macos as mac_plat  # noqa: E402
-from hslegend.domain.recommendation import ActionKind, ProposedAction, SlotRef  # noqa: E402
-from hslegend.operation_api import DecisionEnginePort, OperationLayer  # noqa: E402
-from src.ocr.paddle_adapter import PaddleOcrAdapter  # noqa: E402
+from hshelm_strategies.hsbox.ocr.paddle_adapter import PaddleOcrAdapter  # noqa: E402
 
 
 class RecordingClickStub:
@@ -447,7 +445,7 @@ def test_hearthpilot_winrate_bridges_to_concede():
 
 
 def test_recommendation_flow_postconditions_for_old_god_discover_target_assemble_and_timeline():
-    from hslegend.application.recommendation_flow import FlowStepStatus
+    from hshelm_operator.core.application.recommendation_flow import FlowStepStatus
 
     click_stub = RecordingClickStub()
     op = OperationLayer(click_module=click_stub, sleep_func=lambda _s: None, output_func=lambda _m: None)
@@ -578,7 +576,7 @@ def test_recommendation_flow_postconditions_for_old_god_discover_target_assemble
 
 # ------------------------------------------------------------------ 4. Live Apple Silicon MPS Replay
 def test_real_mps_offline_power_log_replay():
-    ckpt = REPO_ROOT / "HearthPilot" / "checkpoints" / "hearthpilot-r12a-eotv3-mild-18k.pt"
+    ckpt = DEFAULT_PILOT_ROOT / "checkpoints" / "hearthpilot-r12a-eotv3-mild-18k.pt"
     if os.environ.get("CI") and not ckpt.exists():
         pytest.skip("Skipping live MPS replay on CI without downloaded .pt checkpoint")
     import replay_pilot
@@ -593,7 +591,7 @@ def test_real_mps_offline_power_log_replay():
 
 
 def test_cosmetic_hero_skin_deckstring_normalization_and_decks_log(tmp_path):
-    from hslegend.adapters.hearthpilot.planner import (
+    from hshelm_sim_pilot.planner import (
         normalize_deckstring_hero,
         parse_decks_log_file,
     )
@@ -623,8 +621,8 @@ def test_cosmetic_hero_skin_deckstring_normalization_and_decks_log(tmp_path):
 
 def test_trained_deck_catalog_no_hardcoded_fallback():
     import pytest
-    import config
-    from hslegend.adapters.hearthpilot.planner import HearthPilotPlanner, list_strategy_labels
+    from hshelm_operator.perception import config
+    from hshelm_sim_pilot.planner import HearthPilotPlanner, list_strategy_labels
 
     labels = list_strategy_labels()
     assert len(labels) >= 40
@@ -646,7 +644,7 @@ def test_macos_hero_power_never_cancels_reticle_mid_gesture():
     is_allowed_hearthstone_foreground() initially reports False.
     """
     from pynput.mouse import Button
-    from manual_controller import ClickExecutor, Target
+    from hshelm_operator.actuator.manual_controller import ClickExecutor, Target
 
     sent_clicks: list[tuple[int, int, object]] = []
 
@@ -694,8 +692,8 @@ def test_identity_key_matches_recommendation_flow_blacklist_format():
     """Ensure untargeted actions (e.g. PREPARE_CARD / TRADE_CARD) share identical
     identity keys between HearthPilotPlanner and RecommendationFlow._action_identity.
     """
-    from hslegend.application.recommendation_flow import RecommendationFlow
-    from hslegend.adapters.legacy.recommendation import RecommendationAdapter
+    from hshelm_operator.core.application.recommendation_flow import RecommendationFlow
+    from hshelm_operator.core.adapters.legacy.recommendation import RecommendationAdapter
 
     planner = HearthPilotPlanner(client=SimpleNamespace(), respect_wall_timers=False)
     card_t = _make_card("81", "CATA_131", "SPELL", name="预备卡", zone_pos=1)
@@ -784,7 +782,7 @@ def test_whitebox_assemble_choice_routing_and_masked_options():
 
 
 def test_whitebox_windfury_repeat_attack_in_local_mode():
-    from hslegend.application.recommendation_flow import FlowStepStatus
+    from hshelm_operator.core.application.recommendation_flow import FlowStepStatus
 
     click_stub = RecordingClickStub()
     op = OperationLayer(click_module=click_stub, sleep_func=lambda _s: None, output_func=lambda _m: None)
@@ -1017,9 +1015,8 @@ def test_whitebox_hand_target_play_card_cata161_board_vs_hand_location_target_an
 
 
 def test_whitebox_hero_power_choose_one_hero_card_and_power_log_choice_lifecycle():
-    import log_op
-    import log_state
-    from hslegend.application.recommendation_flow import RecommendationFlow
+    from hshelm_operator.perception import log_op, log_state
+    from hshelm_operator.core.application.recommendation_flow import RecommendationFlow
 
     click_stub = RecordingClickStub()
     op = OperationLayer(click_module=click_stub, sleep_func=lambda _s: None, output_func=lambda _m: None)
@@ -1125,13 +1122,13 @@ def test_whitebox_hero_power_choose_one_hero_card_and_power_log_choice_lifecycle
 def test_macos_cmd_dot_hotkey_and_post_game_telemetry_reset() -> None:
     """Verify macOS Cmd+. hotkey detection and idle/post-game telemetry reset."""
     from types import SimpleNamespace
-    from hslegend.adapters.platform.macos import (
+    from hshelm_operator.core.adapters.platform.macos import (
         MAC_VK_LCMD,
         MAC_VK_PERIOD,
         MacOSHotkeyManager,
     )
-    import FSM_action
-    import web_ui
+    from engine import state as engine_state, system as engine_system
+    from hshelm_operator.actuator import fsm_action as FSM_action
 
     mgr = MacOSHotkeyManager()
     pressed = {MAC_VK_LCMD, MAC_VK_PERIOD}
@@ -1150,11 +1147,11 @@ def test_macos_cmd_dot_hotkey_and_post_game_telemetry_reset() -> None:
     assert FSM_action.time_begin == 0.0
 
     # Even if fsm object retained old fields after stopping, status_snapshot reports clean idle values
-    with web_ui.CTRL.lock:
-        old_fsm = web_ui.CTRL.fsm
-        old_thread = web_ui.CTRL.automation_thread
-        old_phase = web_ui.CTRL.phase
-        web_ui.CTRL.fsm = SimpleNamespace(
+    with engine_state.CTRL.lock:
+        old_fsm = engine_state.CTRL.fsm
+        old_thread = engine_state.CTRL.automation_thread
+        old_phase = engine_state.CTRL.phase
+        engine_state.CTRL.fsm = SimpleNamespace(
             FSM_state="Quitting Battle",
             game_count=11,
             win_count=4,
@@ -1163,19 +1160,19 @@ def test_macos_cmd_dot_hotkey_and_post_game_telemetry_reset() -> None:
             stop_after_current_game=False,
             concede_detection_state=lambda: {"enabled": False, "threshold": 15.0, "rounds": 2, "rate": 9.1, "streak": 0},
         )
-        web_ui.CTRL.automation_thread = None
-        web_ui.CTRL.phase = "idle"
+        engine_state.CTRL.automation_thread = None
+        engine_state.CTRL.phase = "idle"
     try:
-        snap = web_ui.status_snapshot()
+        snap = engine_system.status_snapshot()
         assert snap["state_label"] == "待机"
         assert snap["in_game"] is False
         assert snap["game_elapsed_sec"] == 0
         assert snap["concede_detect"]["rate"] is None
     finally:
-        with web_ui.CTRL.lock:
-            web_ui.CTRL.fsm = old_fsm
-            web_ui.CTRL.automation_thread = old_thread
-            web_ui.CTRL.phase = old_phase
+        with engine_state.CTRL.lock:
+            engine_state.CTRL.fsm = old_fsm
+            engine_state.CTRL.automation_thread = old_thread
+            engine_state.CTRL.phase = old_phase
 
 
 def test_env_bootstrap_covers_operation_and_hearthpilot_layers() -> None:
@@ -1205,8 +1202,8 @@ def test_env_bootstrap_covers_operation_and_hearthpilot_layers() -> None:
 
 def test_strategy_options_include_deck_codes_and_theme_persistence(tmp_path) -> None:
     """Verify all 52 HearthPilot strategy options expose deck_code and theme_mode persists."""
-    import config
-    import web_ui
+    from engine import settings as engine_settings, system as engine_system
+    from hshelm_operator.perception import config
 
     opts = [o for o in config.strategy_options() if o["key"].startswith("hearthpilot:")]
     assert len(opts) >= 50
@@ -1217,19 +1214,18 @@ def test_strategy_options_include_deck_codes_and_theme_persistence(tmp_path) -> 
     try:
         config.CONFIG_PATH = tmp_path / "ui_config.json"
         assert config.theme_mode_setting() is None
-        res = web_ui.api_save_theme({"theme_mode": "light"})
+        res = engine_settings.api_save_theme({"theme_mode": "light"})
         assert res == {"ok": True, "theme_mode": "light"}
         assert config.theme_mode_setting() == "light"
-        assert web_ui.status_snapshot()["theme_mode"] == "light"
+        assert engine_system.status_snapshot()["theme_mode"] == "light"
     finally:
         config.CONFIG_PATH = orig_cfg_path
 
 
 def test_rewind_timeline_decision_and_game_reset_state_recovery() -> None:
     """Verify Death Knight Rewind (TIME_610 昨日之影) Keep/Undo evaluation & GAME_RESET phantom cleanup."""
-    import log_op
-    import log_state
-    from strategy import StrategyState
+    from hshelm_operator.perception import log_op, log_state
+    from hshelm_operator.perception.strategy import StrategyState
 
     # 1) Feed a Death Knight turn with a pre-existing damaged minion + Rewind summoning 4 shadows (211..214)
     setup_lines = [
@@ -1408,17 +1404,17 @@ def test_rewind_timeline_decision_and_game_reset_state_recovery() -> None:
 def test_ctrl_q_hotkey_greeting_emote_and_modal_unfold_delay(monkeypatch) -> None:
     """Verify unified Ctrl+Q emergency hotkey, start-of-game greeting emote, and modal unfold wait."""
     from types import SimpleNamespace
-    from hslegend.adapters.platform.macos import (
+    from engine import state as engine_state, system as engine_system
+    from hshelm_operator.actuator import click_driver as click_mod
+    from hshelm_operator.actuator import manual_controller
+    from hshelm_operator.core.adapters.platform.macos import (
         MAC_VK_LCTRL,
         MAC_VK_Q,
         MacOSHotkeyManager,
     )
-    import click as click_mod
-    import config as config_mod
-    import manual_controller
-    import web_ui
+    from hshelm_operator.perception import config as config_mod
 
-    assert web_ui.STOP_HOTKEY_DISPLAY == "Ctrl+Q"
+    assert engine_state.STOP_HOTKEY_DISPLAY == "Ctrl+Q"
 
     mgr = MacOSHotkeyManager()
     pressed = {MAC_VK_LCTRL, MAC_VK_Q}
@@ -1471,26 +1467,25 @@ def test_ctrl_q_hotkey_greeting_emote_and_modal_unfold_delay(monkeypatch) -> Non
             SimpleNamespace(info={"name": "HearthStoneHelm Helper (Renderer)"}),
         ],
     )
-    assert web_ui._is_process_running_by_names(("hearthstone", "炉石传说")) is False
+    assert engine_system.is_process_running_by_names(("hearthstone", "炉石传说")) is False
     monkeypatch.setattr(
         psutil,
         "process_iter",
         lambda _attrs=None: [SimpleNamespace(info={"name": "Hearthstone"})],
     )
-    assert web_ui._is_process_running_by_names(("hearthstone", "炉石传说")) is True
+    assert engine_system.is_process_running_by_names(("hearthstone", "炉石传说")) is True
 
 
 def test_hand_target_choice_old_god_targets_and_anti_rope_guard(monkeypatch) -> None:
     """Verify ChoiceType=TARGET hand selection (CATA_200/BE_036), Yogg/N'Zoth targets, and 32s anti-rope guard."""
     from types import SimpleNamespace
-    from hslegend.adapters.hearthpilot.planner import HearthPilotPlanner
-    from hslegend.adapters.legacy.recommendation import adapt_action
-    from hslegend.application.recommendation_flow import RecommendationFlow
-    import FSM_action
-    import log_op
-    import log_state
-    import manual_controller
-    from strategy import StrategyState
+    from hshelm_operator.actuator import fsm_action as FSM_action
+    from hshelm_operator.actuator import manual_controller
+    from hshelm_operator.core.adapters.legacy.recommendation import adapt_action
+    from hshelm_operator.core.application.recommendation_flow import RecommendationFlow
+    from hshelm_operator.perception import log_op, log_state
+    from hshelm_operator.perception.strategy import StrategyState
+    from hshelm_sim_pilot.planner import HearthPilotPlanner
 
     orig_my_name = log_state.MY_NAME
     log_state.MY_NAME = "Me#1234"
@@ -1630,7 +1625,7 @@ def test_old_god_second_ability_ignores_reordered_power_options():
     (putting BE_017t3 at subOption 1 and BE_017t5 at subOption 3). The visual 4-card Old God
     panel keeps the fixed card_rules.json slot order (BE_017t3 = slot 2, target_required=False).
     """
-    from hslegend.adapters.legacy.recommendation import adapt_action
+    from hshelm_operator.core.adapters.legacy.recommendation import adapt_action
 
     nzoth = _make_card("50", "BE_017", "MINION", name="恩佐斯，梦境之末", zone_pos=2)
     nzoth.num_turns_in_play = 1
@@ -1671,7 +1666,7 @@ def test_old_god_second_ability_ignores_reordered_power_options():
 def test_load_config_autofills_and_persists_default_log_root_and_battletag(tmp_path):
     """First-run load_config() should auto-fill default log_root & local BattleTag and persist them."""
     import json
-    import web_ui
+    from engine import state as engine_state
 
     fake_logs = tmp_path / "Logs"
     sess_dir = fake_logs / "Hearthstone_2026_12_16_18_00_00"
@@ -1685,11 +1680,11 @@ def test_load_config_autofills_and_persists_default_log_root_and_battletag(tmp_p
     )
 
     cfg_path = tmp_path / "ui_config.json"
-    orig_cfg_path = web_ui.CONFIG_PATH
+    orig_cfg_path = engine_state.CONFIG_PATH
     try:
-        web_ui.CONFIG_PATH = cfg_path
-        with patch.object(web_ui, "_detect_default_log_root", return_value=str(fake_logs)):
-            cfg = web_ui.load_config()
+        engine_state.CONFIG_PATH = cfg_path
+        with patch.object(engine_state, "detect_default_log_root", return_value=str(fake_logs)):
+            cfg = engine_state.load_config()
         assert cfg["log_root"] == str(fake_logs)
         assert cfg["name"] == "TestHero#12345"
         assert cfg["human_like"]["enabled"] is True
@@ -1699,11 +1694,11 @@ def test_load_config_autofills_and_persists_default_log_root_and_battletag(tmp_p
         assert persisted["name"] == "TestHero#12345"
         assert persisted["human_like"]["enabled"] is True
     finally:
-        web_ui.CONFIG_PATH = orig_cfg_path
+        engine_state.CONFIG_PATH = orig_cfg_path
 
 
 def test_prepare_action_displays_prepare_instead_of_trade():
-    from hslegend.adapters.legacy.recommendation import adapt_action, describe_adapted
+    from hshelm_operator.core.adapters.legacy.recommendation import adapt_action, describe_adapted
 
     prepare_card = SimpleNamespace(
         entity_id="901",

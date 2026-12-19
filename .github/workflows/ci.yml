@@ -78,7 +78,8 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
-      - run: dotnet build HearthPilot/exp/Experiment.csproj -c Release
+      - run: dotnet build packages/hshelm-sim-pilot/vendor/HearthPilot/exp/Experiment.csproj -c Release
+      - run: dotnet build packages/hshelm-sim-pilot/dotnet/HsHelmSimHost.csproj -c Release
       - uses: pnpm/action-setup@v4
         with:
           version: 8
@@ -86,5 +87,5 @@ jobs:
         with:
           node-version: "22"
       - run: pnpm --dir frontend install --frozen-lockfile
-      - run: node --experimental-strip-types --test frontend/tests/matchOverlay.test.mjs frontend/tests/windowsBootstrap.test.mjs frontend/tests/hearthstoneArt.test.mjs
+      - run: node --experimental-strip-types --test frontend/tests/matchOverlay.test.mjs frontend/tests/windowsBootstrap.test.mjs frontend/tests/hearthstoneArt.test.mjs frontend/tests/rpcBridge.test.mjs
       - run: pnpm --dir frontend run build

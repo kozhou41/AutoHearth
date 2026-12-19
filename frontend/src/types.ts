@@ -791,18 +791,6 @@ export interface BuiltinRuleStrategyItem {
   label: string;
 }
 
-export interface McpHostingState {
-  fallback_strategy: string;
-  soft_rope_sec: number;
-  hard_rope_sec: number;
-  agent_wait_timeout_sec?: number;
-  auto_end_trivial_turn?: boolean;
-  record_matches: boolean;
-  server_url?: string;
-  mcp_config_json?: Record<string, unknown> | null;
-  telemetry?: Record<string, unknown>;
-}
-
 export interface PluginsOverviewResponse {
   ok: boolean;
   error?: string;
@@ -811,8 +799,6 @@ export interface PluginsOverviewResponse {
   template_dir?: string;
   plugins: ExternalPluginItem[];
   builtin_rules: BuiltinRuleStrategyItem[];
-  mcp_strategy_key?: string;
-  mcp_hosting?: McpHostingState;
 }
 
 export const HS_CLASSES: DeckClassMeta[] = [

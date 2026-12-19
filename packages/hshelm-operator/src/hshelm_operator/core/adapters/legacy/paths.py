@@ -25,13 +25,18 @@ def legacy_paths(config_module: ModuleType | None = None) -> LegacyPaths:
     if config_module is None:
         from hshelm_operator.perception import config as config_module
 
+    from hshelm_operator.paths import resolve_cards_json_path
+
     root = Path(config_module.ROOT).expanduser().resolve()
     runtime = root / "runtime"
     raw_log_root = str(getattr(config_module, "HEARTHSTONE_LOG_ROOT", "") or "")
+    cards_path = root / "cards.json"
+    if not cards_path.is_file():
+        cards_path = resolve_cards_json_path()
     return LegacyPaths(
         root=root,
         config_path=Path(config_module.CONFIG_PATH).expanduser(),
-        cards_path=root / "cards.json",
+        cards_path=cards_path,
         log_root=Path(raw_log_root).expanduser() if raw_log_root else None,
         journal_path=runtime / "onegame-journal.jsonl",
         artifact_root=runtime / "artifacts",

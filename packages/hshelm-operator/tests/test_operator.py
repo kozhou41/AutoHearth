@@ -12,8 +12,6 @@ import pytest
 
 from hshelm_operator import (
     HearthstoneLiveEnv,
-    McpDecisionCoordinator,
-    McpHostedStrategyProvider,
     PluginRegistryManager,
     ProtocolEngineBridge,
     SubprocessStrategyRunner,
@@ -203,75 +201,6 @@ def test_entity_id_drift_proof_relocation_and_vanish_abort():
     assert game_action_to_proposed_action(vanished, state) is None
 
 
-def test_mcp_five_layer_anti_rope_and_wired_concede():
-    coord = McpDecisionCoordinator(
-        fallback_provider=_DummyFallback(),
-        soft_rope_sec=20.0,
-        hard_rope_sec=10.0,
-        agent_wait_timeout_sec=0.3,
-    )
-    provider = McpHostedStrategyProvider(coord)
-
-    # Layer 1: opponent turn peek
-    opp_obs = GameObservation(turn=3, is_my_turn=False, phase="MAIN_ACTION")
-    coord.update_observation(opp_obs)
-    peek = coord.peek_opponent_turn()
-    assert peek["ok"] is True and peek["status"] == "OPPONENT_TURN"
-
-    # Layer 2: trivial END_TURN short-circuit
-    trivial = GameObservation(turn=4, is_my_turn=True, phase="MAIN_ACTION", legal_actions=(GameAction.end_turn(),))
-    t_triv = provider.decide(trivial)
-    assert t_triv.provider_id == "mcp:trivial_short_circuit"
-
-    # Layer 3 + 4: Multi-step TurnPlan + AUTO_FINISH delegation
-    obs = _sample_obs(turn=4, rope_sec=50.0)
-    result_box: list[DecisionTrace] = []
-    th = threading.Thread(target=lambda: result_box.append(provider.decide(obs)))
-    th.start()
-    wait_res = coord.wait_decision(timeout_ms=2000)
-    assert wait_res["status"] == "DECISION_REQUIRED"
-    sub = coord.submit_turn_plan(action_ids=[0, 1], reason="双连招打脸", then="AUTO_FINISH")
-    assert sub["ok"] is True
-    th.join(timeout=2)
-    assert result_box[0].action.type == "PLAY_CARD"
-    step2 = provider.decide(obs)
-    assert step2.action.type == "ATTACK"
-    step3 = provider.decide(obs)
-    assert step3.provider_id == "mcp:AUTO_FINISH"
-
-    # Layer 5: Hard rope immediate takeover
-    rope_obs = _sample_obs(turn=5, rope_sec=8.0, rope_burning=True)
-    rope_trace = provider.decide(rope_obs)
-    assert rope_trace.provider_id == "mcp:ROPE_FALLBACK"
-    ev = coord.wait_decision(timeout_ms=500)
-    assert ev["status"] == "ROPE_FALLBACK_TAKEN"
-
-    # Wired Concede through ProtocolEngineBridge
-    bridge = ProtocolEngineBridge(provider, strategy_key="mcp:agent")
-    coord.match_control("concede")
-    state = SimpleNamespace(
-        game_num_turns_in_play=6,
-        is_my_turn=True,
-        is_end=False,
-        game_step="MAIN_ACTION",
-        log_revision=60,
-        my_total_mana=6,
-        my_used_mana=0,
-        my_temp_mana=0,
-        my_last_mana=6,
-        my_hand_cards=[],
-        my_minions=[],
-        my_locations=[],
-        oppo_minions=[],
-        oppo_locations=[],
-        my_hero=SimpleNamespace(entity_id=11, health=20, max_health=30, damage=10, armor=0, attack=0),
-        oppo_hero=SimpleNamespace(entity_id=22, health=20, max_health=30, damage=10, armor=0, attack=0),
-    )
-    actions, _ = bridge.plan(state)
-    assert actions == []
-    assert bridge.consume_concede_request() is True
-
-
 def test_live_env_advise_actuate_and_real_power_log_replay():
     obs = _sample_obs(turn=4)
     executed: list[GameAction] = []
@@ -292,14 +221,14 @@ def test_live_env_advise_actuate_and_real_power_log_replay():
     assert "me" in view and "opponent" in view
 
 
-def test_legacy_operator_shims_alias_canonical_modules():
-    import FSM_action
-    import click
-    import config
+def test_canonical_operator_modules_and_assets_resolve_cleanly():
     import hshelm_operator.actuator.click_driver as canon_click
     import hshelm_operator.actuator.fsm_action as canon_fsm
     import hshelm_operator.perception.config as canon_config
+    from hshelm_operator.paths import resolve_card_rules_path, resolve_cards_json_path
 
-    assert FSM_action is canon_fsm
-    assert config is canon_config
-    assert click is canon_click
+    assert hasattr(canon_fsm, "get_decision_engine")
+    assert hasattr(canon_config, "strategy_options")
+    assert hasattr(canon_click, "side_point")
+    assert resolve_cards_json_path().is_file()
+    assert resolve_card_rules_path().is_file()

@@ -5,7 +5,7 @@ import os
 import cv2
 import numpy as np
 
-from src.recommendation_config import RecommendationConfig
+from hshelm_operator.actuator.recommendation_config import RecommendationConfig
 
 # 缩放系数集中定义于 config（ocr_preprocess_scale），
 # 环境变量 OCR_PREPROCESS_SCALE 可临时覆盖。

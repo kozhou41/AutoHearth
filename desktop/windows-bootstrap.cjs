@@ -116,10 +116,17 @@ function buildWindowsEnvProbeFallback({
   ]
     .filter(Boolean)
     .find((p) => existsSync(p)) || null;
+  const vendorPilot = projectRoot
+    ? pathMod.join(projectRoot, 'packages', 'hshelm-sim-pilot', 'vendor', 'HearthPilot')
+    : '';
   const pilotRoot = projectRoot
-    ? (existsSync(pathMod.join(projectRoot, 'HearthPilot'))
-        ? pathMod.join(projectRoot, 'HearthPilot')
-        : pathMod.join(projectRoot, 'hearthpilot'))
+    ? (existsSync(vendorPilot)
+        ? vendorPilot
+        : existsSync(pathMod.join(projectRoot, 'HearthPilot'))
+          ? pathMod.join(projectRoot, 'HearthPilot')
+          : existsSync(pathMod.join(projectRoot, 'hearthpilot'))
+            ? pathMod.join(projectRoot, 'hearthpilot')
+            : vendorPilot)
     : '';
   const expDll = pilotRoot
     ? pathMod.join(pilotRoot, 'exp', 'bin', 'Release', 'net10.0', 'Experiment.dll')

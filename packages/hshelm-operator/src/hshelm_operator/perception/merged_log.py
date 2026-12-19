@@ -62,7 +62,7 @@ def timeline_text() -> str:
     for at, text in detect_events():
         entries.append((float(at or 0.0), "识别", text))
     try:
-        import action_feed
+        from hshelm_operator.telemetry import action_feed
         for at, text in action_feed.export_rows():
             entries.append((float(at or 0.0), "", text))
     except Exception:

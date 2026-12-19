@@ -1,32 +1,18 @@
-"""Desktop & operator host helpers for mounting SDK strategies, plugins, and MCP hosting."""
+"""Desktop & operator host helpers for mounting SDK strategies and external plugins."""
 
 from __future__ import annotations
 
 import os
-import sys
 import tempfile
 import threading
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from hshelm_operator.mcp.gateway import GLOBAL_MCP_COORDINATOR, McpHostedStrategyProvider
 from hshelm_operator.paths import resolve_project_root, resolve_runtime_dir
-from hshelm_operator.perception.observation_adapter import observation_from_strategy_state
 from hshelm_operator.runtime.bridge import ProtocolEngineBridge
 from hshelm_operator.runtime.runners import MountedPluginRecord, PluginRegistryManager
 
-MCP_STRATEGY_KEY = "mcp:agent"
-MCP_STRATEGY_LABEL = "MCP 智能体托管 · 五层防烧绳协同"
 SDK_STRATEGY_PREFIXES = ("rule:", "ext:", "http:")
-
-DEFAULT_MCP_HOSTING: dict[str, Any] = {
-    "fallback_strategy": "rule:tempo",
-    "soft_rope_sec": 20.0,
-    "hard_rope_sec": 10.0,
-    "agent_wait_timeout_sec": 12.0,
-    "auto_end_trivial_turn": True,
-    "record_matches": False,
-}
 
 _REGISTRY_LOCK = threading.RLock()
 _REGISTRY_SINGLETON: Optional[PluginRegistryManager] = None
@@ -37,7 +23,7 @@ def is_sdk_strategy_key(key: Optional[str]) -> bool:
     text = str(key or "").strip()
     if not text:
         return False
-    return text == MCP_STRATEGY_KEY or text.startswith(SDK_STRATEGY_PREFIXES)
+    return text.startswith(SDK_STRATEGY_PREFIXES)
 
 
 def resolve_plugins_home() -> Path:
@@ -76,7 +62,6 @@ def sdk_strategy_choices() -> dict[str, str]:
     choices: dict[str, str] = {}
     for key, label in _builtin_rule_labels().items():
         choices[key] = f"内置规则 · {label}"
-    choices[MCP_STRATEGY_KEY] = MCP_STRATEGY_LABEL
     try:
         for rec in get_plugin_registry().list_plugins():
             if not rec.enabled:
@@ -95,11 +80,6 @@ def sdk_strategy_metadata() -> dict[str, dict[str, Any]]:
     meta: dict[str, dict[str, Any]] = {}
     for key, label in _builtin_rule_labels().items():
         meta[key] = {"deck_code": "", "source_type": "builtin_rule", "clean_name": label}
-    meta[MCP_STRATEGY_KEY] = {
-        "deck_code": "",
-        "source_type": "mcp",
-        "clean_name": MCP_STRATEGY_LABEL,
-    }
     try:
         for rec in get_plugin_registry().list_plugins():
             if not rec.enabled:
@@ -118,95 +98,17 @@ def sdk_strategy_metadata() -> dict[str, dict[str, Any]]:
     return meta
 
 
-def normalize_mcp_hosting_settings(raw: Any) -> dict[str, Any]:
-    cfg = dict(DEFAULT_MCP_HOSTING)
-    rules = _builtin_rule_labels()
-    if isinstance(raw, dict):
-        fb = str(raw.get("fallback_strategy") or "").strip()
-        if fb and (fb in rules or fb.startswith("ext:")):
-            cfg["fallback_strategy"] = fb
-        for fkey, low, high in (
-            ("soft_rope_sec", 8.0, 50.0),
-            ("hard_rope_sec", 5.0, 35.0),
-            ("agent_wait_timeout_sec", 0.2, 45.0),
-        ):
-            if raw.get(fkey) is not None:
-                try:
-                    val = float(raw[fkey])
-                    if val == val:
-                        cfg[fkey] = max(low, min(high, val))
-                except (TypeError, ValueError):
-                    pass
-        if raw.get("auto_end_trivial_turn") is not None:
-            cfg["auto_end_trivial_turn"] = bool(raw["auto_end_trivial_turn"])
-        if raw.get("record_matches") is not None:
-            cfg["record_matches"] = bool(raw["record_matches"])
-    if cfg["hard_rope_sec"] > cfg["soft_rope_sec"]:
-        cfg["hard_rope_sec"] = cfg["soft_rope_sec"]
-    return cfg
-
-
-def sync_mcp_coordinator(mcp_cfg: Optional[dict[str, Any]]) -> None:
-    norm = normalize_mcp_hosting_settings(mcp_cfg)
-    fb_key = norm["fallback_strategy"]
-    fb_provider = None
-    try:
-        if fb_key.startswith("ext:"):
-            fb_provider = get_plugin_registry().create_provider(fb_key, fallback_provider=_create_builtin_rule("rule:tempo"))
-        else:
-            fb_provider = _create_builtin_rule(fb_key)
-    except Exception:
-        try:
-            fb_provider = _create_builtin_rule("rule:tempo")
-        except Exception:
-            fb_provider = None
-
-    GLOBAL_MCP_COORDINATOR.fallback_provider = fb_provider
-    GLOBAL_MCP_COORDINATOR.soft_rope_sec = float(norm["soft_rope_sec"])
-    GLOBAL_MCP_COORDINATOR.hard_rope_sec = float(norm["hard_rope_sec"])
-    GLOBAL_MCP_COORDINATOR.agent_wait_timeout_sec = float(norm["agent_wait_timeout_sec"])
-    GLOBAL_MCP_COORDINATOR.auto_end_trivial_turn = bool(norm["auto_end_trivial_turn"])
-
-
-def update_mcp_live_observation(
-    state: Any,
-    *,
-    deck_name: str = "",
-    deck_code: str = "",
-    rope_remaining_sec: Optional[float] = None,
-    rope_burning: bool = False,
-) -> None:
-    if state is None:
-        return
-    try:
-        obs = observation_from_strategy_state(
-            state,
-            deck_name=deck_name,
-            deck_code=deck_code,
-            rope_remaining_sec=rope_remaining_sec,
-            rope_burning=rope_burning,
-        )
-        GLOBAL_MCP_COORDINATOR.update_observation(obs)
-    except Exception:
-        pass
-
-
 def build_sdk_decision_engine(
     strategy_key: str,
     *,
-    mcp_cfg: Optional[dict[str, Any]] = None,
+    record_matches: bool = False,
     report: Callable[[str], None] = print,
 ) -> ProtocolEngineBridge:
     key = str(strategy_key or "").strip()
-    norm_mcp = normalize_mcp_hosting_settings(mcp_cfg)
-    sync_mcp_coordinator(norm_mcp)
-
-    fallback_provider = GLOBAL_MCP_COORDINATOR.fallback_provider
-    if fallback_provider is None:
-        try:
-            fallback_provider = _create_builtin_rule("rule:tempo")
-        except Exception:
-            fallback_provider = None
+    try:
+        fallback_provider = _create_builtin_rule("rule:tempo")
+    except Exception:
+        fallback_provider = None
 
     deck_name = ""
     deck_code = ""
@@ -214,9 +116,6 @@ def build_sdk_decision_engine(
     if key.startswith("rule:"):
         provider = _create_builtin_rule(key)
         deck_name = _builtin_rule_labels().get(key, key)
-    elif key == MCP_STRATEGY_KEY:
-        provider = McpHostedStrategyProvider(GLOBAL_MCP_COORDINATOR, fallback_provider=fallback_provider)
-        deck_name = "MCP Agent"
     elif key.startswith(("ext:", "http:")):
         reg = get_plugin_registry()
         rec = reg.get_plugin(key)
@@ -229,7 +128,7 @@ def build_sdk_decision_engine(
         raise KeyError(f"不支持的 SDK 策略标识: {key}")
 
     record_dir: Optional[Path] = None
-    if norm_mcp.get("record_matches"):
+    if record_matches:
         record_dir = resolve_runtime_dir() / "logs" / "sdk_trajectories"
 
     return ProtocolEngineBridge(
@@ -258,74 +157,32 @@ def discover_template_dir() -> str:
     return ""
 
 
-def build_mcp_client_config(server_url: str) -> dict[str, Any]:
-    python_bin = sys.executable or "python3"
-    pkg_root = resolve_project_root() / "packages"
-    py_paths = [
-        str(p)
-        for p in sorted(pkg_root.glob("*/src"))
-        if p.is_dir()
-    ]
-    env_block: dict[str, str] = {
-        "HSHELM_WEB_URL": server_url.rstrip("/"),
-        "PYTHONUTF8": "1",
-    }
-    if py_paths:
-        env_block["PYTHONPATH"] = os.pathsep.join(py_paths)
-    return {
-        "mcpServers": {
-            "hshelm-mcp": {
-                "command": python_bin,
-                "args": ["-m", "hshelm_operator.mcp.gateway"],
-                "env": env_block,
-            }
-        }
-    }
-
-
-def plugins_overview_payload(
-    *,
-    mcp_cfg: Optional[dict[str, Any]] = None,
-    server_url: str = "",
-) -> dict[str, Any]:
-    norm_mcp = normalize_mcp_hosting_settings(mcp_cfg)
-    sync_mcp_coordinator(norm_mcp)
+def plugins_overview_payload() -> dict[str, Any]:
     plugins = [rec.to_dict() for rec in get_plugin_registry().list_plugins()]
     builtin_rules = [{"key": k, "label": lbl} for k, lbl in _builtin_rule_labels().items()]
-    eff_url = server_url.strip()
     return {
         "ok": True,
         "plugins_home": str(get_plugin_registry().plugins_home),
         "template_dir": discover_template_dir(),
         "plugins": plugins,
         "builtin_rules": builtin_rules,
-        "mcp_strategy_key": MCP_STRATEGY_KEY,
-        "mcp_hosting": {
-            **norm_mcp,
-            "telemetry": GLOBAL_MCP_COORDINATOR.match_control("status"),
-            "server_url": eff_url,
-            "mcp_config_json": build_mcp_client_config(eff_url) if eff_url else None,
-        },
     }
 
 
 class SdkReadOnlyAdvisor:
-    """Read-only floating-overlay advisor for any SDK strategy (`rule:*`, `ext:*`, `http:*`, `mcp:agent`)."""
+    """Read-only floating-overlay advisor for any SDK strategy (`rule:*`, `ext:*`, `http:*`)."""
 
     def __init__(
         self,
         root: Path,
         strategy: str,
         emit: Callable[[str], None],
-        *,
-        mcp_cfg: Optional[dict[str, Any]] = None,
     ) -> None:
         from hshelm_operator.perception.log_state import LogState
 
         self.root = Path(root)
         self.strategy = strategy
         self.emit = emit
-        self._mcp_cfg = mcp_cfg
         self.match: Optional[dict[str, Any]] = None
         self.stopped = threading.Event()
         self._path: Optional[Path] = None
@@ -356,7 +213,7 @@ class SdkReadOnlyAdvisor:
             self.close()
             self._state = LogState()
             self._bridge = build_sdk_decision_engine(
-                self.strategy, mcp_cfg=self._mcp_cfg, report=self._reports.append
+                self.strategy, report=self._reports.append
             )
             self._path, self._inode, self._offset = path, stat.st_ino, 0
         if stat.st_size == self._offset:
@@ -414,9 +271,6 @@ class SdkReadOnlyAdvisor:
             self.emit("起手换牌" if mulligan else ("我方回合开始" if ours else "对手回合开始"))
         snap = StrategyState(state)
         snap.log_revision = state.revision
-        if self.strategy == MCP_STRATEGY_KEY:
-            rem = self._bridge.notify_turn_state(turn, is_my_turn=ours) if self._bridge else None
-            update_mcp_live_observation(snap, rope_remaining_sec=rem)
         if not key or not changed or self.stopped.is_set() or self._bridge is None:
             return
         self._reports.clear()

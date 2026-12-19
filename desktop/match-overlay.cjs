@@ -1,7 +1,7 @@
 const { BrowserWindow, ipcMain, screen } = require('electron');
 const path = require('path');
 
-function bindMatchOverlay(main, getBackendUrl) {
+function bindMatchOverlay(main, getOverlayIndexPath) {
   let panel = null;
   let latest = null;
   let ready = false;
@@ -110,7 +110,7 @@ function bindMatchOverlay(main, getBackendUrl) {
     }
   }
 
-  function create(url) {
+  function create(indexHtmlPath) {
     ready = false;
     height = 0;
     stopRect = null;
@@ -140,7 +140,7 @@ function bindMatchOverlay(main, getBackendUrl) {
       hide();
     });
     win.webContents.on('render-process-gone', () => win.destroy());
-    win.loadURL(url).catch(err => {
+    win.loadFile(indexHtmlPath).catch(err => {
       console.error('对局浮窗加载失败', err);
       if (!win.isDestroyed()) win.destroy();
     });
@@ -148,8 +148,8 @@ function bindMatchOverlay(main, getBackendUrl) {
 
   function update(event, data) {
     if (event.sender !== main.webContents) return;
-    const url = getBackendUrl();
-    if (!url || !data?.window) {
+    const indexHtmlPath = getOverlayIndexPath();
+    if (!indexHtmlPath || !data?.window) {
       if (latest) hide();
       return;
     }
@@ -157,7 +157,7 @@ function bindMatchOverlay(main, getBackendUrl) {
     latest = data;
     clearTimeout(expiry);
     expiry = setTimeout(hide, 5000);
-    if (!panel) create(url);
+    if (!panel) create(indexHtmlPath);
     if (ready) {
       panel.webContents.send('hs:match-data', data);
       position();
