@@ -168,7 +168,7 @@
     },
     "portable": {
       "artifactName": "HearthStoneHelm-Portable-${version}-win-x64.exe",
-      "requestExecutionLevel": "admin"
+      "requestExecutionLevel": "user"
     },
     "directories": {
       "output": "release"
