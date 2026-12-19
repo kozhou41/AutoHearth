@@ -126,7 +126,7 @@ def start_automation(reset_stats: bool = True) -> tuple[bool, str]:
         from hshelm_sim_pilot.planner import probe_hearthpilot_environment
 
         if not probe_hearthpilot_environment().get("ready"):
-            return False, "HearthPilot 推理环境未就绪，请打开环境向导安装 HearthPilot 依赖。"
+            return False, "HearthPilot 推理引擎未就绪，请检查所选模型和引擎目录。"
     resident.note_automation_started()
     try:
         settings.stop_calibration()

@@ -46,6 +46,32 @@ def _safe_card_text(card_id: str) -> str:
         return ""
 
 
+def _unwrap_entity(obj: Any) -> Any:
+    """Unwrap `BoardEntry` (returned by `ordered_board`) to its underlying `StrategyEntity`."""
+    return getattr(obj, "entity", obj)
+
+
+def _parse_entity_id(val: Any) -> Optional[int]:
+    """Normalize `StrategyEntity.entity_id` (`str` like `'16'` or `int` `16`) to `Optional[int]`."""
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val if val > 0 else None
+    text = str(val).strip()
+    if not text:
+        return None
+    try:
+        parsed = int(text)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+def _entity_id_of(obj: Any) -> Optional[int]:
+    ent = _unwrap_entity(obj)
+    return _parse_entity_id(getattr(ent, "entity_id", None))
+
+
 def _norm_card_type(raw: Any, *, is_location: bool = False) -> CardType:
     if is_location:
         return "LOCATION"
@@ -56,6 +82,7 @@ def _norm_card_type(raw: Any, *, is_location: bool = False) -> CardType:
 
 
 def _hand_card_view(card: Any, slot: int, *, mana: int, include_card_text: bool) -> CardEntityView:
+    card = _unwrap_entity(card)
     cid = str(getattr(card, "card_id", "") or "")
     name = _safe_card_name(cid, str(getattr(card, "name", "") or ""))
     cost = int(getattr(card, "current_cost", getattr(card, "cost", 0)) or 0)
@@ -63,7 +90,7 @@ def _hand_card_view(card: Any, slot: int, *, mana: int, include_card_text: bool)
     text = _safe_card_text(cid) if include_card_text else ""
     return CardEntityView(
         slot=slot,
-        entity_id=getattr(card, "entity_id", None),
+        entity_id=_entity_id_of(card),
         card_id=cid,
         name_zh=name,
         card_type=ctype,
@@ -82,16 +109,23 @@ def _hand_card_view(card: Any, slot: int, *, mana: int, include_card_text: bool)
 
 
 def _board_entity_view(ent: Any, slot: int, *, include_card_text: bool) -> CardEntityView:
+    entry_kind = str(getattr(ent, "kind", "") or "").lower()
+    ent = _unwrap_entity(ent)
     cid = str(getattr(ent, "card_id", "") or "")
     name = _safe_card_name(cid, str(getattr(ent, "name", "") or ""))
     is_loc = bool(
-        getattr(ent, "is_location", False)
+        entry_kind == "location"
+        or getattr(ent, "is_location", False)
         or str(getattr(ent, "cardtype", "")).upper() == "LOCATION"
     )
     ctype = _norm_card_type(getattr(ent, "cardtype", "MINION"), is_location=is_loc)
     max_hp = int(getattr(ent, "max_health", getattr(ent, "health", 0)) or 0)
     dmg = int(getattr(ent, "damage", 0) or 0)
-    hp = int(getattr(ent, "health", max(0, max_hp - dmg)) or 0)
+    durability = getattr(ent, "durability", None) if is_loc else None
+    if durability is not None:
+        hp = int(durability or 0)
+    else:
+        hp = int(getattr(ent, "health", max(0, max_hp - dmg)) or 0)
     atk = int(getattr(ent, "attack", getattr(ent, "atk", 0)) or 0)
     dormant = int(getattr(ent, "dormant", 0) or 0)
     frozen = bool(getattr(ent, "frozen", False))
@@ -100,15 +134,26 @@ def _board_entity_view(ent: Any, slot: int, *, include_card_text: bool) -> CardE
     can_face = bool(getattr(ent, "can_beat_face", can_minion))
     can_attack = (not is_loc) and atk > 0 and not frozen and not dormant and not cant_atk and (can_minion or can_face)
     rush_only = can_attack and can_minion and not can_face
-    cooldown = int(getattr(ent, "location_cooldown", getattr(ent, "cooldown", 0)) or 0)
-    can_use = is_loc and cooldown <= 0 and not dormant
+    cooldown = int(
+        getattr(
+            ent,
+            "action_cooldown",
+            getattr(ent, "location_cooldown", getattr(ent, "cooldown", 0)),
+        )
+        or 0
+    )
+    can_activate = getattr(ent, "can_activate", None)
+    if is_loc and can_activate is not None:
+        can_use = bool(can_activate) and not dormant
+    else:
+        can_use = is_loc and cooldown <= 0 and not bool(getattr(ent, "exhausted", False)) and not dormant
     return CardEntityView(
         slot=slot,
-        entity_id=getattr(ent, "entity_id", None),
+        entity_id=_entity_id_of(ent),
         card_id=cid,
         name_zh=name,
         card_type=ctype,
-        cost=int(getattr(ent, "cost", getattr(ent, "current_cost", 0)) or 0),
+        cost=int(getattr(ent, "current_cost", getattr(ent, "cost", 0)) or 0),
         atk=atk,
         health=hp,
         max_health=max_hp or hp,
@@ -121,7 +166,7 @@ def _board_entity_view(ent: Any, slot: int, *, include_card_text: bool) -> CardE
         immune=bool(getattr(ent, "immune", False)),
         frozen=frozen,
         poisonous=bool(getattr(ent, "poisonous", False)),
-        lifesteal=bool(getattr(ent, "lifesteal", False)),
+        lifesteal=bool(getattr(ent, "lifesteal", False) or getattr(ent, "life_steal", False)),
         windfury=bool(getattr(ent, "windfury", False)),
         reborn=bool(getattr(ent, "reborn", False)),
         deathrattle=bool(getattr(ent, "deathrattle", False)),
@@ -135,28 +180,92 @@ def _board_entity_view(ent: Any, slot: int, *, include_card_text: bool) -> CardE
 
 
 def _hero_view(hero: Any, *, is_own: bool) -> CardEntityView:
+    hero = _unwrap_entity(hero)
     if hero is None:
         return CardEntityView(card_type="HERO", health=30, max_health=30)
     cid = str(getattr(hero, "card_id", "") or "")
     max_hp = int(getattr(hero, "max_health", 30) or 30)
-    dmg = int(getattr(hero, "damage", 0) or 0)
-    hp = int(getattr(hero, "health", max(0, max_hp - dmg)) or 0)
+    armor = int(getattr(hero, "armor", 0) or 0)
+    has_dmg = hasattr(hero, "damage")
+    dmg = int(getattr(hero, "damage", 0) or 0) if has_dmg else 0
+    if has_dmg and dmg > 0:
+        hp = max(0, max_hp - dmg)
+    elif hasattr(hero, "health"):
+        raw_hp = int(getattr(hero, "health", max_hp) or 0)
+        # StrategyHero.health returns max_health + armor - damage; strip armor so CardEntityView.health is HP only.
+        hp = max(0, raw_hp - armor) if (armor > 0 and has_dmg and raw_hp > max_hp) else raw_hp
+    else:
+        hp = max_hp
     atk = int(getattr(hero, "attack", getattr(hero, "atk", 0)) or 0)
     frozen = bool(getattr(hero, "frozen", False))
     exhausted = bool(getattr(hero, "exhausted", True))
+    cant_attack = bool(getattr(hero, "cant_attack", False))
+    hero_can_attack = getattr(hero, "can_attack", None)
+    if is_own and hero_can_attack is not None and not callable(hero_can_attack):
+        can_attack = bool(hero_can_attack)
+    else:
+        can_attack = is_own and atk > 0 and not frozen and not exhausted and not cant_attack
     return CardEntityView(
         slot=0,
-        entity_id=getattr(hero, "entity_id", None),
+        entity_id=_entity_id_of(hero),
         card_id=cid,
         name_zh=_safe_card_name(cid, str(getattr(hero, "name", "") or "")),
         card_type="HERO",
         atk=atk,
         health=hp,
         max_health=max_hp,
-        armor=int(getattr(hero, "armor", 0) or 0),
-        can_attack=(is_own and atk > 0 and not frozen and not exhausted),
+        armor=armor,
+        can_attack=can_attack,
         frozen=frozen,
         immune=bool(getattr(hero, "immune", False)),
+        stealth=bool(getattr(hero, "stealth", False)),
+    )
+
+
+def _weapon_view(weapon: Any, *, include_card_text: bool) -> Optional[CardEntityView]:
+    weapon = _unwrap_entity(weapon)
+    if weapon is None:
+        return None
+    cid = str(getattr(weapon, "card_id", "") or "")
+    durability = int(getattr(weapon, "durability", getattr(weapon, "max_health", 0)) or 0)
+    dmg = int(getattr(weapon, "damage", 0) or 0)
+    hp = int(getattr(weapon, "health", max(0, durability - dmg)) or 0)
+    return CardEntityView(
+        slot=0,
+        entity_id=_entity_id_of(weapon),
+        card_id=cid,
+        name_zh=_safe_card_name(cid, str(getattr(weapon, "name", "") or "")),
+        card_type="WEAPON",
+        cost=int(getattr(weapon, "current_cost", getattr(weapon, "cost", 0)) or 0),
+        atk=int(getattr(weapon, "attack", getattr(weapon, "atk", 0)) or 0),
+        health=hp,
+        max_health=durability or hp,
+        windfury=bool(getattr(weapon, "windfury", False)),
+        card_text_zh=_safe_card_text(cid) if include_card_text else "",
+    )
+
+
+def _hero_power_view(
+    hp_raw: Any,
+    *,
+    avail_mana: int,
+    is_own: bool,
+    include_card_text: bool,
+) -> Optional[CardEntityView]:
+    hp_raw = _unwrap_entity(hp_raw)
+    if hp_raw is None:
+        return None
+    hp_cid = str(getattr(hp_raw, "card_id", "") or "")
+    hp_cost = int(getattr(hp_raw, "current_cost", getattr(hp_raw, "cost", 2)) or 2)
+    return CardEntityView(
+        slot=0,
+        entity_id=_entity_id_of(hp_raw),
+        card_id=hp_cid,
+        name_zh=_safe_card_name(hp_cid, str(getattr(hp_raw, "name", "") or "英雄技能")),
+        card_type="HERO_POWER",
+        cost=hp_cost,
+        can_use=(is_own and not bool(getattr(hp_raw, "exhausted", False)) and hp_cost <= avail_mana),
+        card_text_zh=_safe_card_text(hp_cid) if include_card_text else "",
     )
 
 
@@ -355,22 +464,53 @@ def observation_from_strategy_state(
         choice_kind = "MULLIGAN"
     else:
         raw_choices = getattr(state, "general_choice_entities", None) or getattr(state, "discover_choices", None) or ()
+        choice_cards_map = getattr(state, "general_choice_cards", None) or {}
+        choice_eids_map = getattr(state, "general_choice_entity_ids", None) or {}
         disc_count = getattr(state, "discover_choice_count", None)
-        if raw_choices or (disc_count and int(disc_count) > 0):
+        if raw_choices or choice_cards_map or (disc_count and int(disc_count) > 0):
             phase = "CHOICE"
             choice_kind = "DISCOVER"
-            for idx, ch in enumerate(raw_choices):
-                cid = str(getattr(ch, "card_id", "") or "")
-                choice_options.append(
-                    ChoiceOptionView(
-                        slot=idx,
-                        entity_id=getattr(ch, "entity_id", None),
-                        card_id=cid,
-                        name_zh=_safe_card_name(cid, str(getattr(ch, "name", "") or "")),
-                        card_text_zh=_safe_card_text(cid) if include_card_text else "",
+            if isinstance(choice_cards_map, dict) and set(choice_cards_map.values()) == {"TIME_000ta", "TIME_000tb"}:
+                choice_kind = "REWIND"
+            if raw_choices:
+                for idx, ch in enumerate(raw_choices):
+                    cid = str(getattr(ch, "card_id", "") or "")
+                    choice_options.append(
+                        ChoiceOptionView(
+                            slot=idx,
+                            entity_id=_entity_id_of(ch),
+                            card_id=cid,
+                            name_zh=_safe_card_name(cid, str(getattr(ch, "name", "") or "")),
+                            card_text_zh=_safe_card_text(cid) if include_card_text else "",
+                        )
                     )
-                )
-            if not choice_options and disc_count:
+            elif isinstance(choice_cards_map, dict) and choice_cards_map:
+                norm_cards: dict[int, str] = {}
+                for k, v in choice_cards_map.items():
+                    try:
+                        norm_cards[int(k)] = str(v or "")
+                    except (TypeError, ValueError):
+                        continue
+                norm_eids: dict[int, Optional[int]] = {}
+                if isinstance(choice_eids_map, dict):
+                    for k, v in choice_eids_map.items():
+                        try:
+                            norm_eids[int(k)] = _parse_entity_id(v)
+                        except (TypeError, ValueError):
+                            continue
+                count = max(int(disc_count or 0), len(norm_cards))
+                for idx in range(count):
+                    cid = norm_cards.get(idx, "")
+                    choice_options.append(
+                        ChoiceOptionView(
+                            slot=idx,
+                            entity_id=norm_eids.get(idx),
+                            card_id=cid,
+                            name_zh=_safe_card_name(cid),
+                            card_text_zh=_safe_card_text(cid) if include_card_text else "",
+                        )
+                    )
+            elif disc_count:
                 for idx in range(int(disc_count)):
                     choice_options.append(ChoiceOptionView(slot=idx))
 
@@ -397,21 +537,33 @@ def observation_from_strategy_state(
         for idx, ent in enumerate(opp_board_raw)
     )
 
-    hp_raw = getattr(state, "my_hero_power", None)
-    my_hp_view: Optional[CardEntityView] = None
-    if hp_raw is not None:
-        hp_cid = str(getattr(hp_raw, "card_id", "") or "")
-        hp_cost = int(getattr(hp_raw, "current_cost", getattr(hp_raw, "cost", 2)) or 2)
-        my_hp_view = CardEntityView(
-            slot=0,
-            entity_id=getattr(hp_raw, "entity_id", None),
-            card_id=hp_cid,
-            name_zh=_safe_card_name(hp_cid, str(getattr(hp_raw, "name", "") or "英雄技能")),
-            card_type="HERO_POWER",
-            cost=hp_cost,
-            can_use=(not bool(getattr(hp_raw, "exhausted", False)) and hp_cost <= avail_mana),
-            card_text_zh=_safe_card_text(hp_cid) if include_card_text else "",
-        )
+    my_hp_view = _hero_power_view(
+        getattr(state, "my_hero_power", None),
+        avail_mana=avail_mana,
+        is_own=True,
+        include_card_text=include_card_text,
+    )
+    opp_hp_view = _hero_power_view(
+        getattr(state, "oppo_hero_power", None),
+        avail_mana=0,
+        is_own=False,
+        include_card_text=include_card_text,
+    )
+    my_weapon_view = _weapon_view(
+        getattr(state, "my_weapon", None),
+        include_card_text=include_card_text,
+    )
+    opp_weapon_view = _weapon_view(
+        getattr(state, "oppo_weapon", None),
+        include_card_text=include_card_text,
+    )
+
+    my_secrets_raw = list(getattr(state, "my_secrets", ()) or ())
+    my_secret_ids = tuple(
+        str(getattr(s, "card_id", s) or "") for s in my_secrets_raw if getattr(s, "card_id", s)
+    )
+    oppo_secrets_raw = list(getattr(state, "oppo_secrets", ()) or ())
+    oppo_secret_count = int(getattr(state, "oppo_secret_num", len(oppo_secrets_raw)) or 0)
 
     my_hero = getattr(state, "my_hero", None)
     opp_hero = getattr(state, "oppo_hero", None)
@@ -420,23 +572,36 @@ def observation_from_strategy_state(
         hero_class=str(getattr(my_hero, "hero_class", "UNKNOWN") or "UNKNOWN"),
         hero=_hero_view(my_hero, is_own=True),
         hero_power=my_hp_view,
+        weapon=my_weapon_view,
         mana=avail_mana,
         max_mana=total_mana,
         hand=my_hand,
         hand_count=len(my_hand),
         board=my_board,
         deck_count=int(getattr(state, "my_deck_card_num", 20) or 0),
+        secret_count=len(my_secret_ids),
+        secrets=my_secret_ids,
     )
     opp_side = PlayerSideView(
         player_id=int(getattr(state, "oppo_player_id", 2) or 2),
         hero_class=str(getattr(opp_hero, "hero_class", "UNKNOWN") or "UNKNOWN"),
         hero=_hero_view(opp_hero, is_own=False),
+        hero_power=opp_hp_view,
+        weapon=opp_weapon_view,
         hand=(),
         hand_count=int(getattr(state, "oppo_hand_card_num", 0) or 0),
         board=opp_board,
         deck_count=int(getattr(state, "oppo_deck_card_num", 20) or 0),
-        secret_count=int(getattr(state, "oppo_secret_num", 0) or 0),
+        secret_count=oppo_secret_count,
     )
+
+    blocked_raw = set(getattr(state, "blocked_action_keys", ()) or ())
+    obs_meta: dict[str, Any] = {"legacy_strategy_state": state}
+    if blocked_raw:
+        obs_meta["blocked_action_keys"] = [
+            [str(part) for part in key]
+            for key in sorted(blocked_raw, key=lambda item: tuple(str(x) for x in item))
+        ]
 
     obs = GameObservation(
         match_id=match_id or f"gen-{getattr(state, 'game_generation', 0)}",
@@ -452,9 +617,20 @@ def observation_from_strategy_state(
         opponent=opp_side,
         choice_kind=choice_kind,
         choice_options=tuple(choice_options),
-        metadata={"legacy_strategy_state": state},
+        metadata=obs_meta,
     )
     legal = enumerate_legal_actions(obs)
+    if blocked_raw and legal:
+        filtered_legal: list[GameAction] = []
+        for act in legal:
+            if act.type in ("END_TURN", "CONCEDE", "KEEP_MULLIGAN"):
+                filtered_legal.append(act)
+                continue
+            pa = game_action_to_proposed_action(act, state)
+            if pa is not None and proposed_action_identity_key(pa) in blocked_raw:
+                continue
+            filtered_legal.append(act)
+        legal = tuple(filtered_legal)
     return GameObservation(
         **{
             **obs.__dict__,
@@ -463,14 +639,39 @@ def observation_from_strategy_state(
     )
 
 
+def proposed_action_identity_key(action: Any) -> tuple[Any, ...]:
+    """Canonical identity tuple matching `RecommendationFlow._action_identity`."""
+    if action is None:
+        return ()
+    act_kind = getattr(action, "action", None)
+    kind_val = getattr(act_kind, "value", act_kind)
+    entity_id = getattr(action, "entity_id", None)
+    target_entity_id = getattr(action, "target_entity_id", None)
+
+    def _slot_id(slot: Any) -> str:
+        if slot is None:
+            return ""
+        return f"{getattr(slot, 'kind', '')}:{getattr(slot, 'owner', '') or ''}:{getattr(slot, 'index', '') or ''}"
+
+    source_key = str(entity_id) if entity_id else _slot_id(getattr(action, "source", None))
+    target_key = str(target_entity_id) if target_entity_id else _slot_id(getattr(action, "target", None))
+    return (
+        kind_val,
+        source_key,
+        target_key,
+        getattr(action, "choice_card_id", None) or "",
+    )
+
+
 def _relocate_slot_1based(
     ref: EntityRef,
-    entities: list[Any],
+    entities: Any,
 ) -> Optional[int]:
-    """Resolve 1-based live slot with `entity_id` drift-proof relocation."""
-    if ref.entity_id is not None:
-        for idx, ent in enumerate(entities):
-            if getattr(ent, "entity_id", None) == ref.entity_id:
+    """Resolve 1-based live slot with type-safe `entity_id` drift-proof relocation."""
+    wanted_eid = _parse_entity_id(ref.entity_id)
+    if wanted_eid is not None:
+        for idx, item in enumerate(entities):
+            if _entity_id_of(item) == wanted_eid:
                 return idx + 1
         # Entity vanished from zone! Safe abort rather than misclicking a shifted card.
         return None
@@ -543,6 +744,14 @@ def _make_proposed(
     )
 
 
+def _choice_card_id_of(action: GameAction) -> Optional[str]:
+    if action.choice_card_id:
+        return str(action.choice_card_id)
+    if action.choose_one_index is not None:
+        return f"#{int(action.choose_one_index) + 1}"
+    return None
+
+
 def game_action_to_proposed_action(action: GameAction, state: Any) -> Optional[ProposedAction]:
     """Translate canonical `GameAction` into `ProposedAction` with `entity_id` safety verification."""
     raw = action.summary()
@@ -550,8 +759,10 @@ def game_action_to_proposed_action(action: GameAction, state: Any) -> Optional[P
         return _make_proposed(state, ActionKind.END_TURN, raw)
 
     if action.type == "TIMELINE_DECISION":
-        kind = ActionKind.TIMELINE_KEEP if action.keep_timeline is not False else ActionKind.TIMELINE_UNDO
-        return _make_proposed(state, kind, raw)
+        is_keep = action.keep_timeline is not False
+        kind = ActionKind.TIMELINE_KEEP if is_keep else ActionKind.TIMELINE_UNDO
+        tl_raw = "时间线：维持（点右侧「维持」）" if is_keep else "时间线：回溯（点左侧「回溯」）"
+        return _make_proposed(state, kind, tl_raw)
 
     if action.type == "PLAY_CARD":
         src = _entity_ref_to_slot_ref(action.source, state)
@@ -560,11 +771,11 @@ def game_action_to_proposed_action(action: GameAction, state: Any) -> Optional[P
         tgt = _entity_ref_to_slot_ref(action.target, state) if action.target is not None else None
         if action.target is not None and tgt is None:
             return None
-        dest = (
-            SlotRef("board_gap", owner="friendly", index=int(action.board_position) + 1)
-            if action.board_position is not None
-            else None
-        )
+        dest: Optional[SlotRef] = None
+        if action.board_position is not None:
+            board_count = len(ordered_board(state, "friendly"))
+            clamped_pos = max(0, min(int(action.board_position), board_count))
+            dest = SlotRef("board_gap", owner="friendly", index=clamped_pos + 1)
         return _make_proposed(
             state,
             ActionKind.PLAY_CARD,
@@ -572,10 +783,11 @@ def game_action_to_proposed_action(action: GameAction, state: Any) -> Optional[P
             source=src,
             destination=dest,
             target=tgt,
+            choice_card_id=_choice_card_id_of(action),
             source_name=action.source.name if action.source else None,
             target_name=action.target.name if action.target else None,
-            entity_id=action.source.entity_id if action.source else None,
-            target_entity_id=action.target.entity_id if action.target else None,
+            entity_id=_parse_entity_id(action.source.entity_id) if action.source else None,
+            target_entity_id=_parse_entity_id(action.target.entity_id) if action.target else None,
         )
 
     if action.type == "ATTACK":
@@ -591,8 +803,8 @@ def game_action_to_proposed_action(action: GameAction, state: Any) -> Optional[P
             target=tgt,
             source_name=action.source.name if action.source else None,
             target_name=action.target.name if action.target else None,
-            entity_id=action.source.entity_id if action.source else None,
-            target_entity_id=action.target.entity_id if action.target else None,
+            entity_id=_parse_entity_id(action.source.entity_id) if action.source else None,
+            target_entity_id=_parse_entity_id(action.target.entity_id) if action.target else None,
         )
 
     if action.type == "USE_HERO_POWER":
@@ -605,8 +817,11 @@ def game_action_to_proposed_action(action: GameAction, state: Any) -> Optional[P
             raw,
             source=SlotRef("hero_power", owner="friendly", index=1),
             target=tgt,
+            choice_card_id=_choice_card_id_of(action),
+            source_name=action.source.name if action.source else None,
             target_name=action.target.name if action.target else None,
-            target_entity_id=action.target.entity_id if action.target else None,
+            entity_id=_parse_entity_id(action.source.entity_id) if action.source else None,
+            target_entity_id=_parse_entity_id(action.target.entity_id) if action.target else None,
         )
 
     if action.type == "ACTIVATE_OBJECT":
@@ -616,16 +831,23 @@ def game_action_to_proposed_action(action: GameAction, state: Any) -> Optional[P
         tgt = _entity_ref_to_slot_ref(action.target, state) if action.target is not None else None
         if action.target is not None and tgt is None:
             return None
+        choice_cid = _choice_card_id_of(action)
+        kind = ActionKind.USE_LOCATION
+        if choice_cid and src.index is not None:
+            board = ordered_board(state, "friendly")
+            if 1 <= src.index <= len(board) and getattr(board[src.index - 1], "kind", "") == "minion":
+                kind = ActionKind.USE_MINION_ABILITY
         return _make_proposed(
             state,
-            ActionKind.USE_LOCATION,
+            kind,
             raw,
             source=src,
             target=tgt,
+            choice_card_id=choice_cid,
             source_name=action.source.name if action.source else None,
             target_name=action.target.name if action.target else None,
-            entity_id=action.source.entity_id if action.source else None,
-            target_entity_id=action.target.entity_id if action.target else None,
+            entity_id=_parse_entity_id(action.source.entity_id) if action.source else None,
+            target_entity_id=_parse_entity_id(action.target.entity_id) if action.target else None,
         )
 
     if action.type in ("TRADE_CARD", "PREPARE_CARD", "FORGE_CARD"):
@@ -638,17 +860,36 @@ def game_action_to_proposed_action(action: GameAction, state: Any) -> Optional[P
             raw,
             source=src,
             source_name=action.source.name if action.source else None,
-            entity_id=action.source.entity_id if action.source else None,
+            entity_id=_parse_entity_id(action.source.entity_id) if action.source else None,
         )
 
     if action.type == "CHOOSE_OPTION":
         idx = int(action.choice_slot or 0)
+        tgt = _entity_ref_to_slot_ref(action.target, state) if action.target is not None else None
+        if action.target is not None and tgt is None:
+            return None
+        choice_cards_map = getattr(state, "general_choice_cards", None) or {}
+        resolved_cid = str(action.choice_card_id or "")
+        if not resolved_cid and isinstance(choice_cards_map, dict):
+            resolved_cid = str(choice_cards_map.get(idx) or choice_cards_map.get(str(idx)) or "")
+        display_raw = raw
+        if resolved_cid == "TIME_000tb":
+            display_raw = "时间线：回溯（点左侧「回溯」）"
+        elif resolved_cid == "TIME_000ta":
+            display_raw = "时间线：维持（点右侧「维持」）"
+        elif resolved_cid:
+            cname = _safe_card_name(resolved_cid)
+            if cname and cname not in display_raw:
+                display_raw = f"选 {idx + 1}号位「{cname}」"
         return _make_proposed(
             state,
             ActionKind.CHOOSE_DISCOVER,
-            raw,
+            display_raw,
             source=SlotRef("discover_slot", owner="friendly", index=idx + 1),
-            choice_card_id=action.choice_card_id or None,
+            target=tgt,
+            choice_card_id=resolved_cid or None,
+            target_name=action.target.name if action.target else None,
+            target_entity_id=_parse_entity_id(action.target.entity_id) if action.target else None,
         )
 
     return None

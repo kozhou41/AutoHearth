@@ -492,13 +492,26 @@ def api_stats_reset(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     return {"ok": True, "stats": stats}
 
 
+def _custom_pilot_mgr():
+    from hshelm_sim_pilot.custom_pilot import CustomPilotManager
+
+    return CustomPilotManager(project_root=state.ROOT)
+
+
+def _invalidate_pilot_cache() -> None:
+    state.LIVE_SERVICES_CACHE["pilot_ts"] = 0.0
+    state.LIVE_SERVICES_CACHE["ts"] = 0.0
+
+
 def api_hearthpilot_status() -> dict[str, Any]:
     from hshelm_sim_pilot.planner import probe_hearthpilot_environment
 
+    cfg = cfg_mod.hearthpilot_settings()
     return {
         "ok": True,
         "environment": probe_hearthpilot_environment(),
-        "config": cfg_mod.hearthpilot_settings(),
+        "config": cfg,
+        "custom_engines": _custom_pilot_mgr().list_engines(active_pilot_root=cfg.get("pilot_root")),
     }
 
 
@@ -518,7 +531,8 @@ def api_save_hearthpilot(body: Optional[dict[str, Any]] = None) -> dict[str, Any
     if "pilot_root" in allowed:
         raw_root = str(allowed.get("pilot_root") or "").strip()
         if raw_root:
-            cand_root = Path(raw_root).expanduser().resolve()
+            p_raw = Path(raw_root).expanduser()
+            cand_root = p_raw.resolve() if p_raw.is_absolute() else (state.ROOT / p_raw).resolve()
             if not cand_root.is_dir():
                 return {"ok": False, "error": f"自定义引擎目录不存在：{cand_root}"}
             if not (cand_root / "exp" / "autostone_advisor_bridge.py").is_file():
@@ -555,6 +569,7 @@ def api_save_hearthpilot(body: Optional[dict[str, Any]] = None) -> dict[str, Any
     saved = cfg_mod.save_hearthpilot_settings(allowed)
     if pilot_root_changed:
         evict_pilot_module_cache(saved.get("pilot_root") or None)
+    _invalidate_pilot_cache()
 
     reloaded = None
     if body.get("reload") or pilot_root_changed:
@@ -583,8 +598,216 @@ def api_save_hearthpilot(body: Optional[dict[str, Any]] = None) -> dict[str, Any
         "message": msg,
         "config": saved,
         "environment": env,
+        "custom_engines": _custom_pilot_mgr().list_engines(active_pilot_root=saved.get("pilot_root")),
         "reloaded": reloaded,
     }
+
+
+def api_custom_pilots_list() -> dict[str, Any]:
+    cfg = cfg_mod.hearthpilot_settings()
+    return {
+        "ok": True,
+        "engines": _custom_pilot_mgr().list_engines(active_pilot_root=cfg.get("pilot_root")),
+        "active_pilot_root": str(cfg.get("pilot_root") or ""),
+    }
+
+
+def api_custom_pilots_import_zip(body: Optional[dict[str, Any]] = None) -> tuple[dict[str, Any], int]:
+    import base64
+
+    body = body or {}
+    filename = str(body.get("filename") or "").strip()
+    file_path = str(body.get("file_path") or "").strip()
+    content_b64 = str(body.get("content_base64") or "").strip()
+    custom_name = str(body.get("name") or "").strip()
+    auto_build = bool(body.get("auto_build", True))
+    force_build = bool(body.get("force_build", False))
+    activate = bool(body.get("activate", True))
+
+    raw_bytes: Optional[bytes] = None
+    if not file_path and content_b64:
+        try:
+            raw_bytes = base64.b64decode(content_b64)
+        except Exception:
+            return {"ok": False, "error": "压缩包数据解码失败"}, 400
+
+    try:
+        res = _custom_pilot_mgr().import_zip(
+            filename=filename,
+            file_path=file_path,
+            raw_bytes=raw_bytes,
+            custom_name=custom_name,
+            auto_build=auto_build,
+            force_build=force_build,
+        )
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 400
+    except Exception as exc:
+        return {"ok": False, "error": f"导入魔改引擎失败：{exc}"}, 500
+
+    engine = res["engine"]
+    build_warning = str(res.get("build_warning") or "")
+    activation_result = None
+    if activate:
+        activation_result = api_save_hearthpilot({"pilot_root": engine["root_path"], "reload": True})
+
+    cfg = cfg_mod.hearthpilot_settings()
+    engines = _custom_pilot_mgr().list_engines(active_pilot_root=cfg.get("pilot_root"))
+    from hshelm_sim_pilot.planner import probe_hearthpilot_environment
+
+    msg = f"已导入魔改引擎「{engine['name']}」"
+    if res.get("built"):
+        msg += "并完成 Experiment.dll 编译"
+    if activate and activation_result and activation_result.get("ok"):
+        msg += "，已切换为当前引擎"
+    if build_warning:
+        msg += f"（自动编译未通过，可点击重新编译：{build_warning}）"
+    state.log("SYS", msg)
+    return {
+        "ok": True,
+        "message": msg,
+        "engine": engine,
+        "custom_engines": engines,
+        "built": bool(res.get("built")),
+        "build_warning": build_warning,
+        "config": cfg,
+        "environment": probe_hearthpilot_environment(),
+    }, 200
+
+
+def api_custom_pilots_clone_git(body: Optional[dict[str, Any]] = None) -> tuple[dict[str, Any], int]:
+    body = body or {}
+    url = str(body.get("url") or "").strip()
+    branch = str(body.get("branch") or "").strip()
+    custom_name = str(body.get("name") or "").strip()
+    auto_build = bool(body.get("auto_build", True))
+    activate = bool(body.get("activate", True))
+
+    try:
+        res = _custom_pilot_mgr().clone_git(
+            url=url,
+            branch=branch,
+            custom_name=custom_name,
+            auto_build=auto_build,
+        )
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 400
+    except Exception as exc:
+        return {"ok": False, "error": f"拉取魔改引擎失败：{exc}"}, 500
+
+    engine = res["engine"]
+    build_warning = str(res.get("build_warning") or "")
+    activation_result = None
+    if activate:
+        activation_result = api_save_hearthpilot({"pilot_root": engine["root_path"], "reload": True})
+
+    cfg = cfg_mod.hearthpilot_settings()
+    engines = _custom_pilot_mgr().list_engines(active_pilot_root=cfg.get("pilot_root"))
+    from hshelm_sim_pilot.planner import probe_hearthpilot_environment
+
+    msg = f"已从 Git 拉取魔改引擎「{engine['name']}」"
+    if res.get("built"):
+        msg += "并完成 Experiment.dll 编译"
+    if activate and activation_result and activation_result.get("ok"):
+        msg += "，已切换为当前引擎"
+    if build_warning:
+        msg += f"（自动编译未通过，可点击重新编译：{build_warning}）"
+    state.log("SYS", msg)
+    return {
+        "ok": True,
+        "message": msg,
+        "engine": engine,
+        "custom_engines": engines,
+        "built": bool(res.get("built")),
+        "build_warning": build_warning,
+        "config": cfg,
+        "environment": probe_hearthpilot_environment(),
+    }, 200
+
+
+def api_custom_pilots_build(body: Optional[dict[str, Any]] = None) -> tuple[dict[str, Any], int]:
+    body = body or {}
+    pilot_id = str(body.get("id") or "").strip()
+    if not pilot_id:
+        return {"ok": False, "error": "缺少引擎 id"}, 400
+    try:
+        res = _custom_pilot_mgr().rebuild_engine(pilot_id)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 400
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}, 500
+
+    _invalidate_pilot_cache()
+    cfg = cfg_mod.hearthpilot_settings()
+    engines = _custom_pilot_mgr().list_engines(active_pilot_root=cfg.get("pilot_root"))
+    from hshelm_sim_pilot.planner import probe_hearthpilot_environment
+
+    eng_name = (res.get("engine") or {}).get("name") or pilot_id
+    elapsed = (res.get("build_info") or {}).get("elapsed_sec", 0)
+    msg = f"已完成「{eng_name}」的 Experiment.dll 编译（耗时 {elapsed}s）"
+    state.log("SYS", msg)
+    return {
+        "ok": True,
+        "message": msg,
+        "engine": res.get("engine"),
+        "build_info": res.get("build_info"),
+        "custom_engines": engines,
+        "config": cfg,
+        "environment": probe_hearthpilot_environment(),
+    }, 200
+
+
+def api_custom_pilots_activate(body: Optional[dict[str, Any]] = None) -> tuple[dict[str, Any], int]:
+    body = body or {}
+    pilot_id = str(body.get("id") or "").strip()
+    if not pilot_id:
+        res = api_save_hearthpilot({"pilot_root": "", "reload": True})
+        return res, 200 if res.get("ok") else 400
+
+    eng = _custom_pilot_mgr().get_engine(pilot_id)
+    if eng is None:
+        return {"ok": False, "error": f"未找到自定义引擎：{pilot_id}"}, 404
+    res = api_save_hearthpilot({"pilot_root": eng["root_path"], "reload": True})
+    return res, 200 if res.get("ok") else 400
+
+
+def api_custom_pilots_delete(pilot_id: str) -> tuple[dict[str, Any], int]:
+    pid = str(pilot_id or "").strip()
+    if not pid:
+        return {"ok": False, "error": "缺少引擎 id"}, 400
+    cfg = cfg_mod.hearthpilot_settings()
+    mgr = _custom_pilot_mgr()
+    target = mgr.get_engine(pid, active_pilot_root=cfg.get("pilot_root"))
+    if target is None:
+        return {"ok": False, "error": f"未找到自定义引擎：{pid}"}, 404
+
+    reverted = False
+    if target.get("is_active"):
+        api_save_hearthpilot({"pilot_root": "", "reload": True})
+        reverted = True
+
+    try:
+        mgr.delete_engine(pid)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 400
+    except Exception as exc:
+        return {"ok": False, "error": f"删除自定义引擎失败：{exc}"}, 500
+
+    _invalidate_pilot_cache()
+    new_cfg = cfg_mod.hearthpilot_settings()
+    engines = mgr.list_engines(active_pilot_root=new_cfg.get("pilot_root"))
+    from hshelm_sim_pilot.planner import probe_hearthpilot_environment
+
+    msg = f"已移除自定义引擎「{target['name']}」" + ("，并已自动切回内置官方 HearthPilot" if reverted else "")
+    state.log("SYS", msg)
+    return {
+        "ok": True,
+        "message": msg,
+        "reverted_to_builtin": reverted,
+        "custom_engines": engines,
+        "config": new_cfg,
+        "environment": probe_hearthpilot_environment(),
+    }, 200
 
 
 # ---------------------------------------------------------------- Windows Box DOM / Launch / Align / Calibrate / Regions

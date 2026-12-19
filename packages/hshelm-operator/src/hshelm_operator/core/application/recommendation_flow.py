@@ -249,6 +249,12 @@ class RecommendationFlow:
         # 本地待确认动作的重试计数（跨 pending 清空后仍保留，最多 max 次）。
         self._local_retry_key = None
         self._local_retry_count = 0
+        # 回溯（RESET_GAME）次数：递增时必须重置已消费/拉黑/待确认/手牌基线，
+        # 避免同回合复用旧实体 id 的二次发现被 already_consumed 永久卡死。
+        self._seen_reset_count = 0
+        # 回溯后首个发现面板在 ChoiceCardMgr BEGIN 之后仍有 ~1s 展开动画，
+        # 紧跟着点击会被 Unity 吃掉；标记一次落定等待避免次次 3s 超时重试。
+        self._post_reset_choice_settle_pending = False
         # 联合模式对局小结（每局一行写 ai.txt）。
         self._joint_stats = {"diff": 0, "local": 0, "box": 0, "same": 0}
         self._joint_seen = set()
@@ -343,6 +349,31 @@ class RecommendationFlow:
             if printed >= 12:
                 break
 
+    def _handle_game_reset_if_needed(self, state):
+        """检测到回溯（RESET_GAME）后清空同回合消费/拉黑/重试记录，防止新发现被 already_consumed 卡死。"""
+        cur_reset = int(getattr(state, "reset_count", 0) or 0)
+        if cur_reset == self._seen_reset_count:
+            return
+        self._seen_reset_count = cur_reset
+        if cur_reset <= 0:
+            return
+        clear_fn = getattr(self.consumed, "clear", None)
+        if callable(clear_fn):
+            clear_fn()
+        self._blocked_local_actions.clear()
+        self._failed_local_actions.clear()
+        self._prepared_entity_ids.clear()
+        self._repeat_counts.clear()
+        self._locked_box_slot = None
+        self._local_retry_key = None
+        self._local_retry_count = 0
+        self._clear_pending()
+        self._clear_waiting()
+        # 回溯重建快照时会重新为手牌写入 ZONE=HAND，重置手牌计数基线避免误触发「抽到 N 张牌」延时。
+        self._seen_entry_count = getattr(state, "hand_entry_count", None)
+        self._post_reset_choice_settle_pending = True
+        self._announce("[SYS] 检测到时间线回溯（RESET_GAME），已重置本回合执行去重状态。")
+
     def run_player_turn_step(self, allowed_action_kinds=None):
         """走一次决策源；盒子路径失败时按阈值切本地兜底（R18K）。"""
         result = self._run_decision_source(allowed_action_kinds)
@@ -355,6 +386,7 @@ class RecommendationFlow:
             state, revision = self.state_supplier()
             self._last_revision = revision
             self._remember_state(state, revision)
+            self._handle_game_reset_if_needed(state)
             self.hand_animation_delay.observe(
                 getattr(state, "hand_entry_count", 0))
             # 回合开始的常规抽 1 张不算；这里处理“抽了 2 张以上”和上一步动作
@@ -860,6 +892,15 @@ class RecommendationFlow:
                 self.consumed.discard(key)
             else:
                 return FlowStepResult(FlowStepStatus.OBSERVE, "already_consumed")
+        if (
+            self._post_reset_choice_settle_pending
+            and chosen.action == ActionKind.CHOOSE_DISCOVER
+        ):
+            self._post_reset_choice_settle_pending = False
+            self._announce("[SYS] 回溯后发现面板展开中，等待 1.2s 动画落定后点击……")
+            self.sleep(1.2)
+            if self.stopped():
+                return FlowStepResult(FlowStepStatus.OBSERVE, "stopped")
         print(f"[执行] {self._execution_text(adapted, chosen)}")
         result = self.controller.execute(adapted.manual_action, fresh_state)
         if getattr(result, "cancelled", False):
@@ -1167,6 +1208,7 @@ class RecommendationFlow:
         """
         if self.draw_extra_delay_per_card <= 0:
             return 0
+        self._handle_game_reset_if_needed(state)
         count = self._hand_entry_count(state)
         previous = self._seen_entry_count
         self._seen_entry_count = count

@@ -81,3 +81,175 @@ test('box DOM and OCR modes populate overlay recommendations, deck labels, win r
   assert.deepEqual(ocrView.plan.steps, ['结束回合']);
   assert.equal(ocrView.plan.winProb, 43.2);
 });
+
+test('SDK external and rule strategies show friendly deck labels and parse read-only recommendations', () => {
+  const sdkStatus = {
+    ...status,
+    running: false,
+    advising: true,
+    strategy: {
+      key: 'ext:hstf.zhuchude-rule',
+      label: '外部策略 · HSTF 主厨德（纯规则搜索） v1.0.0',
+    },
+    match: {
+      ...status.match,
+      turn: 8,
+      recommendation: '[策略推荐] T8 当前推荐：打出手牌1号随从（始生怪熊） · 规则评分 39.0',
+    },
+  };
+  const view = matchView(sdkStatus, [log('[策略推荐] T8 动作实体已失效，等待下一帧重算：打出手牌1号随从')]);
+  assert.equal(view.deck, 'HSTF 主厨德（纯规则搜索）');
+  assert.equal(view.automatic, false);
+  assert.deepEqual(view.plan.steps, ['打出手牌1号随从（始生怪熊） · 规则评分 39.0']);
+
+  const autoSdkStatus = {
+    ...status,
+    running: true,
+    advising: false,
+    strategy: { key: 'rule:tempo', label: '内置规则 · 节奏规则 (Tempo)' },
+    match: { ...status.match, turn: 8 },
+  };
+  const autoView = matchView(autoSdkStatus, [
+    log('[策略推荐] T8 当前执行：打出 始生怪熊（预估胜率 87.8%） · 节奏规则 (Tempo): 打出 始生怪熊 (3费)'),
+    log('[策略推荐] T8 动作实体已失效，等待下一帧重算：打出手牌1号随从'),
+  ]);
+  assert.equal(autoView.deck, '节奏规则 (Tempo)');
+  assert.equal(autoView.plan.winProb, 87.8);
+  assert.deepEqual(autoView.plan.steps, ['打出 始生怪熊（预估胜率 87.8%） · 节奏规则 (Tempo): 打出 始生怪熊 (3费)']);
+
+  const rewindView = matchView(
+    {
+      ...sdkStatus,
+      match: {
+        ...sdkStatus.match,
+        turn: 6,
+        recommendation: '[策略推荐] T6 当前推荐：时间线：回溯（点左侧「回溯」） · 规则评分 -11.5',
+      },
+    },
+    [],
+  );
+  assert.deepEqual(rewindView.plan.steps, ['时间线：回溯（点左侧「回溯」） · 规则评分 -11.5']);
+});
+
+test('macOS match overlay recreates and re-attaches cleanly after hide so closing once never kills it', async () => {
+  const { createRequire } = await import('node:module');
+  const req = createRequire(import.meta.url);
+  const path = await import('node:path');
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+
+  const overlaySrc = fs.readFileSync(
+    path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../desktop/match-overlay.cjs'),
+    'utf8',
+  );
+
+  const ipcHandlers = new Map();
+  const createdWindows = [];
+
+  class FakeBrowserWindow {
+    constructor(opts) {
+      this.opts = opts;
+      this.destroyed = false;
+      this.visible = false;
+      this.bounds = { x: 0, y: 0, width: 370, height: 500 };
+      this.calls = [];
+      this.listeners = new Map();
+      this.webContents = {
+        sent: [],
+        destroyed: false,
+        isDestroyed: () => this.destroyed,
+        on: () => {},
+        send: (ch, payload) => this.webContents.sent.push([ch, payload]),
+      };
+      createdWindows.push(this);
+    }
+    isDestroyed() { return this.destroyed; }
+    isVisible() { return this.visible; }
+    getBounds() { return { ...this.bounds }; }
+    getContentBounds() { return { ...this.bounds }; }
+    setBounds(b) { this.bounds = { ...b }; this.calls.push(['setBounds', b]); }
+    setIgnoreMouseEvents(...args) { this.calls.push(['setIgnoreMouseEvents', ...args]); }
+    setAlwaysOnTop(...args) { this.calls.push(['setAlwaysOnTop', ...args]); }
+    setVisibleOnAllWorkspaces(...args) { this.calls.push(['setVisibleOnAllWorkspaces', ...args]); }
+    showInactive() { this.visible = true; this.calls.push(['showInactive']); }
+    moveTop() { this.calls.push(['moveTop']); }
+    hide() { this.visible = false; this.calls.push(['hide']); }
+    destroy() {
+      this.destroyed = true;
+      this.visible = false;
+      this.calls.push(['destroy']);
+      const onClosed = this.listeners.get('closed') || [];
+      for (const fn of onClosed) fn();
+    }
+    on(ev, fn) {
+      const list = this.listeners.get(ev) || [];
+      list.push(fn);
+      this.listeners.set(ev, list);
+    }
+    loadFile() { return Promise.resolve(); }
+  }
+
+  const fakeElectron = {
+    BrowserWindow: FakeBrowserWindow,
+    ipcMain: {
+      on: (ch, fn) => ipcHandlers.set(ch, fn),
+      off: (ch) => ipcHandlers.delete(ch),
+    },
+    screen: {
+      getCursorScreenPoint: () => ({ x: 500, y: 500 }),
+      screenToDipRect: (_d, r) => r,
+    },
+  };
+
+  const mainListeners = new Map();
+  const mainWin = {
+    webContents: { id: 'main', on: () => {} },
+    once: (ev, fn) => mainListeners.set(ev, fn),
+  };
+
+  const mod = { exports: {} };
+  const fakeProcess = { ...process, platform: 'darwin' };
+  const fn = vm.runInNewContext(
+    `(function(require, module, exports, __dirname, process) { ${overlaySrc}\n })`,
+    { setTimeout, clearTimeout, setInterval, clearInterval, console },
+  );
+  fn(
+    (name) => (name === 'electron' ? fakeElectron : req(name)),
+    mod,
+    mod.exports,
+    path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../desktop'),
+    fakeProcess,
+  );
+
+  mod.exports.bindMatchOverlay(mainWin, () => '/tmp/index.html');
+  const sampleData = {
+    id: 'm1',
+    automatic: true,
+    window: { x: 0, y: 33, width: 1512, height: 949 },
+  };
+
+  // 1) Show first time
+  ipcHandlers.get('hs:match-update')({ sender: mainWin.webContents }, sampleData);
+  assert.equal(createdWindows.length, 1);
+  const w1 = createdWindows[0];
+  ipcHandlers.get('hs:match-ready')({ sender: w1.webContents });
+  ipcHandlers.get('hs:match-layout')({ sender: w1.webContents }, 320, { left: 100, top: 10, right: 160, bottom: 34 });
+  assert.equal(w1.isVisible(), true);
+
+  // 2) Close/hide once (e.g. 关闭 AI 提示 / Ctrl+Q)
+  ipcHandlers.get('hs:match-update')({ sender: mainWin.webContents }, null);
+  assert.equal(w1.isDestroyed(), true);
+
+  // 3) Re-enable overlay -> MUST create fresh macOS panel and show on Fullscreen Space!
+  ipcHandlers.get('hs:match-update')({ sender: mainWin.webContents }, { ...sampleData, id: 'm2' });
+  assert.equal(createdWindows.length, 2);
+  const w2 = createdWindows[1];
+  ipcHandlers.get('hs:match-ready')({ sender: w2.webContents });
+  ipcHandlers.get('hs:match-layout')({ sender: w2.webContents }, 320, { left: 100, top: 10, right: 160, bottom: 34 });
+  assert.equal(w2.isVisible(), true);
+  assert.ok(w2.calls.some(([c, v, o]) => c === 'setVisibleOnAllWorkspaces' && v === true && o?.visibleOnFullScreen === true));
+  assert.ok(w2.calls.some(([c]) => c === 'moveTop'));
+
+  // Clean up timers
+  mainListeners.get('closed')?.();
+});

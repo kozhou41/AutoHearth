@@ -37,16 +37,41 @@ function bindMatchOverlay(main, getOverlayIndexPath) {
     }
   }
 
+  function ensureOverlayLevel(win) {
+    if (!win || win.isDestroyed()) return;
+    if (process.platform === 'darwin') {
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+      win.setAlwaysOnTop(true, 'screen-saver', 1);
+    } else {
+      win.setAlwaysOnTop(true, 'screen-saver');
+    }
+  }
+
   function hide() {
     clearTimeout(expiry);
     clearInterval(pointerTimer);
     pointerTimer = null;
     latest = null;
+    interactive = false;
+    stopRect = null;
     if (panel && !panel.isDestroyed()) {
       panel.setIgnoreMouseEvents(true, { forward: true });
-      panel.hide();
+      if (process.platform === 'darwin') {
+        // macOS NSPanel detached via hide() often strands on the Desktop Space and
+        // fails to re-attach over Fullscreen Hearthstone on subsequent showInactive().
+        // Destroying on hide guarantees a fresh Space-attached panel on next show.
+        const old = panel;
+        panel = null;
+        ready = false;
+        height = 0;
+        old.destroy();
+      } else {
+        if (ready && !panel.webContents.isDestroyed()) {
+          panel.webContents.send('hs:match-data', null);
+        }
+        panel.hide();
+      }
     }
-    interactive = false;
   }
 
   function destroy() {
@@ -90,8 +115,10 @@ function bindMatchOverlay(main, getOverlayIndexPath) {
     const current = panel.getBounds();
     if (Object.keys(bounds).some(key => current[key] !== bounds[key])) panel.setBounds(bounds);
     if (!panel.isVisible()) {
+      ensureOverlayLevel(panel);
       panel.showInactive();
-      panel.setAlwaysOnTop(true, 'screen-saver');
+      ensureOverlayLevel(panel);
+      if (typeof panel.moveTop === 'function') panel.moveTop();
     } else if (process.platform === 'win32') {
       panel.setAlwaysOnTop(true, 'screen-saver');
     }
@@ -130,10 +157,7 @@ function bindMatchOverlay(main, getOverlayIndexPath) {
     });
     panel = win;
     win.setIgnoreMouseEvents(true, { forward: true });
-    win.setAlwaysOnTop(true, 'screen-saver');
-    if (process.platform === 'darwin') {
-      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-    }
+    ensureOverlayLevel(win);
     win.on('closed', () => {
       if (panel !== win) return;
       panel = null;
@@ -150,15 +174,25 @@ function bindMatchOverlay(main, getOverlayIndexPath) {
     if (event.sender !== main.webContents) return;
     const indexHtmlPath = getOverlayIndexPath();
     if (!indexHtmlPath || !data?.window) {
-      if (latest) hide();
+      if (latest || panel) hide();
       return;
     }
-    if (latest && latest.id !== data.id) hide();
+    if (latest && latest.id !== data.id) {
+      stopRect = null;
+      if (pointerTimer) {
+        clearInterval(pointerTimer);
+        pointerTimer = null;
+      }
+      if (interactive && panel && !panel.isDestroyed()) {
+        panel.setIgnoreMouseEvents(true, { forward: true });
+        interactive = false;
+      }
+    }
     latest = data;
     clearTimeout(expiry);
     expiry = setTimeout(hide, 5000);
-    if (!panel) create(indexHtmlPath);
-    if (ready) {
+    if (!panel || panel.isDestroyed()) create(indexHtmlPath);
+    if (ready && panel && !panel.isDestroyed()) {
       panel.webContents.send('hs:match-data', data);
       position();
     }

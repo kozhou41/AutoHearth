@@ -53,7 +53,8 @@ declare global {
         timeoutMs?: number;
       }) => Promise<unknown>;
       getPathForFile?: (file: File) => string;
-      pickDirectory?: (title?: string) => Promise<string>;
+      pickDirectory?: (title?: string, defaultPath?: string) => Promise<string>;
+      openPath?: (targetPath: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
       exportModel?: (
         modelId: string,
         kind: 'weight' | 'backup'
@@ -161,7 +162,7 @@ async function requestJson<T>(path: string, init?: RequestInit, timeoutMs = 1200
   // Fallback for standalone browser dev mode
   const base = baseUrl();
   if (!base && typeof window !== 'undefined' && window.location.protocol === 'file:') {
-    throw new Error('桌面引擎尚未启动（首次运行环境引导模式）');
+    throw new Error('桌面引擎尚未连接，请重试');
   }
   const controller = new AbortController();
   const timer = timeoutMs > 0 ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
@@ -412,6 +413,114 @@ export const api = {
   saveHearthPilot: (cfg: Record<string, unknown>) =>
     requestJson<ApiResult>('/api/hearthpilot', { method: 'POST', body: JSON.stringify({ ...cfg, hot: true }) }),
 
+  listCustomPilotEngines: () =>
+    requestJson<{
+      ok: boolean;
+      engines: import('./types').CustomPilotEngineItem[];
+      active_pilot_root: string;
+    }>('/api/hearthpilot/engines'),
+
+  importCustomPilotZip: async (
+    file: File,
+    opts: { name?: string; auto_build?: boolean; activate?: boolean } = {}
+  ): Promise<{
+    ok: boolean;
+    message?: string;
+    error?: string;
+    engine?: import('./types').CustomPilotEngineItem;
+    custom_engines?: import('./types').CustomPilotEngineItem[];
+    built?: boolean;
+    build_warning?: string;
+  }> => {
+    const nativePath = typeof window !== 'undefined' ? window.hsDesktop?.getPathForFile?.(file) || '' : '';
+    if (nativePath) {
+      return requestJson(
+        '/api/hearthpilot/engines/import_zip',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            filename: file.name,
+            file_path: nativePath,
+            name: (opts.name || '').trim(),
+            auto_build: opts.auto_build ?? true,
+            activate: opts.activate ?? true,
+          }),
+        },
+        360000
+      );
+    }
+    const buf = await file.arrayBuffer();
+    return requestJson(
+      '/api/hearthpilot/engines/import_zip',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          filename: file.name,
+          content_base64: arrayBufferToBase64(buf),
+          name: (opts.name || '').trim(),
+          auto_build: opts.auto_build ?? true,
+          activate: opts.activate ?? true,
+        }),
+      },
+      360000
+    );
+  },
+
+  cloneCustomPilotGit: (payload: {
+    url: string;
+    branch?: string;
+    name?: string;
+    auto_build?: boolean;
+    activate?: boolean;
+  }) =>
+    requestJson<{
+      ok: boolean;
+      message?: string;
+      error?: string;
+      engine?: import('./types').CustomPilotEngineItem;
+      custom_engines?: import('./types').CustomPilotEngineItem[];
+      built?: boolean;
+      build_warning?: string;
+    }>(
+      '/api/hearthpilot/engines/clone_git',
+      { method: 'POST', body: JSON.stringify(payload) },
+      360000
+    ),
+
+  buildCustomPilotEngine: (id: string) =>
+    requestJson<{
+      ok: boolean;
+      message?: string;
+      error?: string;
+      engine?: import('./types').CustomPilotEngineItem;
+      custom_engines?: import('./types').CustomPilotEngineItem[];
+    }>(
+      '/api/hearthpilot/engines/build',
+      { method: 'POST', body: JSON.stringify({ id }) },
+      360000
+    ),
+
+  activateCustomPilotEngine: (id: string) =>
+    requestJson<{
+      ok: boolean;
+      message?: string;
+      error?: string;
+      custom_engines?: import('./types').CustomPilotEngineItem[];
+    }>(
+      '/api/hearthpilot/engines/activate',
+      { method: 'POST', body: JSON.stringify({ id }) },
+      30000
+    ),
+
+  deleteCustomPilotEngine: (id: string) =>
+    requestJson<{
+      ok: boolean;
+      message?: string;
+      error?: string;
+      reverted_to_builtin?: boolean;
+      custom_engines?: import('./types').CustomPilotEngineItem[];
+    }>(`/api/hearthpilot/engines?id=${encodeURIComponent(id)}`, { method: 'DELETE' }, 30000),
+
   setSchedule: (start: string, end: string | null, strategy: string) =>
     requestJson<ApiResult>('/api/schedule', {
       method: 'POST',
@@ -567,8 +676,11 @@ export const api = {
   startEvaluation: (payload: {
     before_model_id: string;
     after_model_id: string;
-    scope: 'run' | 'pool';
+    scope: 'run' | 'deck' | 'pool';
     games_per_model: number;
+    primary_deck?: string;
+    custom_deck_code?: string;
+    custom_deck_name?: string;
   }) =>
     requestJson<{ ok: boolean; evaluation?: EvaluationJobStatus; error?: string }>(
       '/api/evaluation/start',
@@ -619,6 +731,8 @@ export const api = {
       ok: boolean;
       active_model?: ManagedModelItem;
       models?: ManagedModelItem[];
+      synced_strategy?: string | null;
+      synced_deck_name?: string | null;
       error?: string;
     }>('/api/models/activate', { method: 'POST', body: JSON.stringify({ model_id: modelId }) }),
 
@@ -627,6 +741,8 @@ export const api = {
       ok: boolean;
       active_model?: ManagedModelItem;
       models?: ManagedModelItem[];
+      synced_strategy?: string | null;
+      synced_deck_name?: string | null;
       error?: string;
     }>('/api/models/revert_official', { method: 'POST', body: '{}' }),
 

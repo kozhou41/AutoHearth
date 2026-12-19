@@ -30,6 +30,7 @@
     "productName": "HearthStoneHelm",
     "files": [
       "main.cjs",
+      "bundled-runtime.cjs",
       "rpc-bridge.cjs",
       "render-guard.cjs",
       "match-overlay.cjs",

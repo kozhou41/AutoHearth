@@ -566,7 +566,7 @@ def validate_decks(
                 except OSError:
                     pass
     else:
-        simulator_note = "当前尚未就绪 .NET 10 / FasterStone 模拟器，已完成套牌码结构与牌表解析；一键准备环境后可做完整引擎卡牌实现校验。"
+        simulator_note = "当前尚未就绪 .NET 10 / FasterStone 模拟器，已完成套牌码结构与牌表解析；请检查所选引擎目录后重试。"
 
     all_ok = all(bool(d.get("ok")) for d in decoded_list)
     summary_parts = [

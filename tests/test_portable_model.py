@@ -120,10 +120,10 @@ def _build_tiny_portable_zip(out_zip: Path) -> Path:
         (
             torch.randn(2, d_model * 2),
             torch.randn(2, d_model * 2),
-            torch.randn(2, 4, d_model),
-            torch.ones(2, 4, dtype=torch.bool),
-            torch.randn(2, 4, d_model),
-            torch.ones(2, 4, dtype=torch.bool),
+            torch.randn(2, 3, d_model),
+            torch.ones(2, 3, dtype=torch.bool),
+            torch.randn(2, 5, d_model),
+            torch.ones(2, 5, dtype=torch.bool),
         ),
         dynamic_shapes=({0: bd}, {0: bd}, {0: bd, 1: tr}, {0: bd, 1: tr}, {0: bd, 1: te}, {0: bd, 1: te}),
         strict=True,
@@ -205,6 +205,34 @@ def test_portable_zip_load_empty_edges_and_service_lifecycle(tmp_path):
         assert out["policy_logits"].shape == (3, 0)
         adv = adapter.predict_delta_adv(out["state_rep"][:1], out["state_rep"][1:2])
         assert adv.shape == (1,)
+        # Regression guard: upstream `autostone_gpu_server` expands single root state/tokens to
+        # N >= 2 candidate end-of-turn lines (zero-stride non-contiguous view) with distinct `tr != te`.
+        h_root_1 = torch.randn(1, 32)
+        h_eot_4 = torch.randn(4, 32)
+        r_tok_1 = torch.randn(1, 3, 16)
+        r_mask_1 = torch.ones(1, 3, dtype=torch.bool)
+        e_tok_4 = torch.randn(4, 6, 16)
+        e_mask_4 = torch.ones(4, 6, dtype=torch.bool)
+        adv_expanded = adapter.predict_delta_adv(
+            h_root_1.expand(4, -1),
+            h_eot_4,
+            r_tok_1.expand(4, -1, -1),
+            r_mask_1.expand(4, -1),
+            e_tok_4,
+            e_mask_4,
+        )
+        assert adv_expanded.shape == (4,)
+        assert torch.isfinite(adv_expanded).all()
+        # Non-aliasing guard: changing `h_root` must affect `predict_delta_adv` (never `h_eot - h_eot`)
+        adv_shifted = adapter.predict_delta_adv(
+            (h_root_1 + 5.0).expand(4, -1),
+            h_eot_4,
+            r_tok_1.expand(4, -1, -1),
+            r_mask_1.expand(4, -1),
+            e_tok_4,
+            e_mask_4,
+        )
+        assert not torch.allclose(adv_expanded, adv_shifted)
 
     # Full TrainingService import -> list -> export -> training-refusal -> delete lifecycle
     svc = HearthPilotTrainingService(project_root=tmp_path)

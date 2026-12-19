@@ -234,11 +234,11 @@ class _PolicyValueExportWrapper(nn.Module):
         }
         out = self.model(batch, return_aux=False, return_rep=True)
         return (
-            out["value_logit"],
-            out["policy_logits"],
-            out["state_rep"],
-            out["tok_rep"],
-            out["tok_mask"],
+            out["value_logit"].contiguous(),
+            out["policy_logits"].contiguous(),
+            out["state_rep"].contiguous(),
+            out["tok_rep"].contiguous(),
+            out["tok_mask"].contiguous(),
         )
 
 
@@ -363,22 +363,22 @@ class PortableAutoStoneAdapter:
             act_mask = torch.zeros((bsz, 1), dtype=torch.bool, device=dev)
 
         value_logit, policy_logits, state_rep, tok_rep, out_tok_mask = self._pv(
-            dense,
-            deck.long(),
-            deck_counts,
-            played.long(),
-            played_counts,
-            tok_ids.long(),
-            tok_zone.long(),
-            tok_slot.long(),
-            tok_attrs,
-            tok_comp_ids.long(),
-            tok_comp_roles.long(),
-            tok_mask.bool(),
-            act_info.long(),
-            act_ids.long(),
-            act_flags,
-            act_mask.bool(),
+            dense.contiguous(),
+            deck.long().contiguous(),
+            deck_counts.contiguous(),
+            played.long().contiguous(),
+            played_counts.contiguous(),
+            tok_ids.long().contiguous(),
+            tok_zone.long().contiguous(),
+            tok_slot.long().contiguous(),
+            tok_attrs.contiguous(),
+            tok_comp_ids.long().contiguous(),
+            tok_comp_roles.long().contiguous(),
+            tok_mask.bool().contiguous(),
+            act_info.long().contiguous(),
+            act_ids.long().contiguous(),
+            act_flags.contiguous(),
+            act_mask.bool().contiguous(),
         )
 
         if orig_act_len == 0:
@@ -389,9 +389,9 @@ class PortableAutoStoneAdapter:
             "policy_logits": policy_logits,
         }
         if return_rep:
-            result["state_rep"] = state_rep
-            result["tok_rep"] = tok_rep[:, :orig_tok_len] if orig_tok_len else tok_rep[:, :1]
-            result["tok_mask"] = out_tok_mask[:, :orig_tok_len] if orig_tok_len else out_tok_mask[:, :1]
+            result["state_rep"] = state_rep.contiguous()
+            result["tok_rep"] = (tok_rep[:, :orig_tok_len] if orig_tok_len else tok_rep[:, :1]).contiguous()
+            result["tok_mask"] = (out_tok_mask[:, :orig_tok_len] if orig_tok_len else out_tok_mask[:, :1]).contiguous()
         return result
 
     def predict_delta_adv(
@@ -405,22 +405,46 @@ class PortableAutoStoneAdapter:
     ) -> torch.Tensor:
         if self._delta is None:
             raise ValueError("该便携模型不含 Delta 评估头")
-        bsz = int(h_root.shape[0])
+        bsz = max(int(h_root.shape[0]), int(h_eot.shape[0]))
         dev = h_root.device
         d_model = int(self.config.d_model)
+        if h_root.shape[0] == 1 and bsz > 1:
+            h_root = h_root.expand(bsz, -1)
+        if h_eot.shape[0] == 1 and bsz > 1:
+            h_eot = h_eot.expand(bsz, -1)
         if root_tok is None or root_tok.shape[1] == 0:
             root_tok = torch.zeros((bsz, 1, d_model), dtype=h_root.dtype, device=dev)
             root_mask = torch.zeros((bsz, 1), dtype=torch.bool, device=dev)
+        else:
+            if root_tok.shape[0] == 1 and bsz > 1:
+                root_tok = root_tok.expand(bsz, -1, -1)
+            if root_mask is not None and root_mask.shape[0] == 1 and bsz > 1:
+                root_mask = root_mask.expand(bsz, -1)
         if eot_tok is None or eot_tok.shape[1] == 0:
             eot_tok = torch.zeros((bsz, 1, d_model), dtype=h_eot.dtype, device=dev)
             eot_mask = torch.zeros((bsz, 1), dtype=torch.bool, device=dev)
+        else:
+            if eot_tok.shape[0] == 1 and bsz > 1:
+                eot_tok = eot_tok.expand(bsz, -1, -1)
+            if eot_mask is not None and eot_mask.shape[0] == 1 and bsz > 1:
+                eot_mask = eot_mask.expand(bsz, -1)
         assert root_mask is not None and eot_mask is not None
-        return self._delta(h_root, h_eot, root_tok, root_mask.bool(), eot_tok, eot_mask.bool())
+        # `torch.export` `.pt2` guards require contiguous strides; upstream `autostone_gpu_server`
+        # passes `.expand(N, ...)` zero-stride views for `h_root` / `root_tok` / `root_mask` whenever
+        # evaluating N >= 2 candidate end-of-turn lines.
+        return self._delta(
+            h_root.contiguous(),
+            h_eot.contiguous(),
+            root_tok.contiguous(),
+            root_mask.bool().contiguous(),
+            eot_tok.contiguous(),
+            eot_mask.bool().contiguous(),
+        )
 
     def predict_clock(self, state_rep: torch.Tensor) -> dict[str, torch.Tensor]:
         if self._clock is None:
             raise ValueError("该便携模型不含 Clock 评估头")
-        goldfish, survival = self._clock(state_rep)
+        goldfish, survival = self._clock(state_rep.contiguous())
         return {"goldfish_logits": goldfish, "survival_logits": survival}
 
 
@@ -573,7 +597,9 @@ def validate_portable_model(path: str | Path) -> dict[str, Any]:
         if not torch.isfinite(out["policy_logits"]).all():
             raise ValueError("便携模型策略输出含非有限数值")
         if adapter.delta_adv_head is not None:
-            adv = adapter.predict_delta_adv(
+            # Exercise BOTH bsz=1 and bsz=2 expanded (zero-stride) root views, matching
+            # `autostone_gpu_server` EV reranking for multi-action turns.
+            adv_single = adapter.predict_delta_adv(
                 out["state_rep"][:1],
                 out["state_rep"][1:],
                 out["tok_rep"][:1],
@@ -581,7 +607,15 @@ def validate_portable_model(path: str | Path) -> dict[str, Any]:
                 out["tok_rep"][1:],
                 out["tok_mask"][1:],
             )
-            if not torch.isfinite(adv).all():
+            adv_expanded = adapter.predict_delta_adv(
+                out["state_rep"][:1].expand(2, -1),
+                out["state_rep"],
+                out["tok_rep"][:1].expand(2, -1, -1),
+                out["tok_mask"][:1].expand(2, -1),
+                out["tok_rep"],
+                out["tok_mask"],
+            )
+            if not torch.isfinite(adv_single).all() or not torch.isfinite(adv_expanded).all():
                 raise ValueError("便携模型 Delta 输出含非有限数值")
     return {
         "vocab_size": len(vocab),
@@ -695,9 +729,22 @@ def export_portable_model(
         bd = Dim("delta_batch", min=1, max=2048)
         tr = Dim("root_tok", min=1, max=512)
         te = Dim("eot_tok", min=1, max=512)
+        d_state = int(ref0[2].shape[-1])
+        d_tok = int(ref0[3].shape[-1])
+        # CRITICAL: Always export `delta_adv` with 6 INDEPENDENT, CONTIGUOUS tensors of
+        # DISTINCT token lengths (`tr != te`). Passing `(ref0[2], ref0[2], ref0[3], ...)`
+        # causes `torch.export` to (1) alias `h_root` with `h_eot` (`h_eot - h_root` -> 0!),
+        # and (2) bake a non-contiguous slice stride guard from `ref0[3]` into `delta_adv.pt2`!
+        g_delta = torch.Generator().manual_seed(101)
+        d_h_root = torch.randn((3, d_state), generator=g_delta, dtype=ref0[2].dtype).contiguous()
+        d_h_eot = torch.randn((3, d_state), generator=g_delta, dtype=ref0[2].dtype).contiguous()
+        d_root_tok = torch.randn((3, 5, d_tok), generator=g_delta, dtype=ref0[3].dtype).contiguous()
+        d_root_mask = torch.ones((3, 5), dtype=torch.bool).contiguous()
+        d_eot_tok = torch.randn((3, 7, d_tok), generator=g_delta, dtype=ref0[3].dtype).contiguous()
+        d_eot_mask = torch.ones((3, 7), dtype=torch.bool).contiguous()
         ep_delta = torch_export(
             delta_wrap,
-            (ref0[2], ref0[2], ref0[3], ref0[4], ref0[3], ref0[4]),
+            (d_h_root, d_h_eot, d_root_tok, d_root_mask, d_eot_tok, d_eot_mask),
             dynamic_shapes=(
                 {0: bd},
                 {0: bd},
@@ -718,12 +765,15 @@ def export_portable_model(
             ref0 = pv_wrap(*sample)
         clock_wrap = _ClockHeadExportWrapper(model).eval()
         bc = Dim("clock_batch", min=1, max=2048)
-        ep_clock = torch_export(clock_wrap, (ref0[2],), dynamic_shapes=({0: bc},), strict=True)
+        d_state = int(ref0[2].shape[-1])
+        c_state = torch.randn((3, d_state), dtype=ref0[2].dtype).contiguous()
+        ep_clock = torch_export(clock_wrap, (c_state,), dynamic_shapes=({0: bc},), strict=True)
         buf_c = io.BytesIO()
         export_save(ep_clock, buf_c)
         clock_bytes = buf_c.getvalue()
 
-    # Numerical fidelity check across completely different dynamic shapes!
+    # Numerical fidelity check across completely different dynamic shapes (including distinct
+    # non-aliased `h_root != h_eot` and `root_tok_len != eot_tok_len` for `delta_adv`)!
     loaded_pv = export_load(io.BytesIO(pv_bytes)).module()
     loaded_delta = export_load(io.BytesIO(delta_bytes)).module() if delta_bytes else None
     max_val_diff = 0.0
@@ -734,14 +784,27 @@ def export_portable_model(
             cfg_ns, len(vocab), bsz=shapes[0], tok_len=shapes[1], act_len=shapes[2],
             deck_len=shapes[3], played_len=shapes[4], seed=shapes[0] * 31 + shapes[1],
         )
+        inp_eot = _make_dummy_tensors(
+            cfg_ns, len(vocab), bsz=shapes[0], tok_len=shapes[1] + 2, act_len=shapes[2],
+            deck_len=shapes[3], played_len=shapes[4], seed=shapes[0] * 97 + shapes[1] + 7,
+        )
         with torch.inference_mode():
             ref = pv_wrap(*inp)
             got = loaded_pv(*inp)
             max_val_diff = max(max_val_diff, float((ref[0] - got[0]).abs().max().item()))
             max_pol_diff = max(max_pol_diff, float((ref[1] - got[1]).abs().max().item()))
             if delta_wrap is not None and loaded_delta is not None:
-                ref_d = delta_wrap(ref[2], ref[2], ref[3], ref[4], ref[3], ref[4])
-                got_d = loaded_delta(got[2], got[2], got[3], got[4], got[3], got[4])
+                ref_eot = pv_wrap(*inp_eot)
+                got_eot = loaded_pv(*inp_eot)
+                ref_d = delta_wrap(ref[2], ref_eot[2], ref[3], ref[4], ref_eot[3], ref_eot[4])
+                got_d = loaded_delta(
+                    got[2].contiguous(),
+                    got_eot[2].contiguous(),
+                    got[3].contiguous(),
+                    got[4].contiguous(),
+                    got_eot[3].contiguous(),
+                    got_eot[4].contiguous(),
+                )
                 max_delta_diff = max(max_delta_diff, float((ref_d - got_d).abs().max().item()))
 
     if max(max_val_diff, max_pol_diff, max_delta_diff) > 1e-3:
@@ -757,6 +820,10 @@ def export_portable_model(
     if include_source_pt:
         files_map["source_pt"] = ckpt.name
 
+    from .custom_pilot import detect_csharp_feature_diff  # noqa: PLC0415
+
+    csharp_feature_diff = detect_csharp_feature_diff(pilot_root)
+
     manifest = {
         "format": PORTABLE_FORMAT_VERSION,
         "display_name": display_name.strip() or ckpt.stem,
@@ -765,6 +832,7 @@ def export_portable_model(
         "source_checkpoint": ckpt.name,
         "exported_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "torch_version": torch.__version__,
+        "csharp_feature_diff": csharp_feature_diff,
         "vocab": {str(k): int(v) for k, v in vocab.items()},
         "config": export_cfg,
         "files": files_map,
@@ -788,6 +856,12 @@ def export_portable_model(
             zf.write(ckpt, arcname=ckpt.name)
 
     elapsed = round(time.monotonic() - t0, 2)
+    warning = (
+        "检测到该魔改仓库修改了 C# AutoStoneWorker.cs 特征编码：纯便携 .pt2 在官方引擎下可能存在特征尺度偏差导致掉分，"
+        "建议直接在「定时与系统 → HearthPilot 神经网络引擎」上传完整魔改引擎 .zip 或通过 Git 链接拉取运行。"
+        if csharp_feature_diff
+        else ""
+    )
     return {
         "out_zip": str(out_path),
         "size_bytes": out_path.stat().st_size,
@@ -795,6 +869,8 @@ def export_portable_model(
         "custom_layers": custom_layers,
         "has_delta_head": bool(delta_bytes),
         "has_clock_head": bool(clock_bytes),
+        "csharp_feature_diff": csharp_feature_diff,
+        "warning": warning,
         "verification": manifest["verification"],
     }
 

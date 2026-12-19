@@ -23,6 +23,11 @@ function MatchPanel({ data }: { data: OverlayData }) {
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState('');
   const { dark, automatic, phase, turn, deck, plan, operations, events } = data;
+
+  useEffect(() => {
+    setStopping(false);
+    setError('');
+  }, [data.id, automatic]);
   const [first, ...next] = plan.steps;
   const rawAdvice = first || plan.mulliganSummary || (phase === '对手回合' ? '等待对手操作' : '等待推荐…');
   // Respect explicit newlines; also split structured "保留 [...] ｜ 替换 [...]" lines cleanly.
@@ -56,6 +61,7 @@ function MatchPanel({ data }: { data: OverlayData }) {
       });
       if (!result.ok) throw new Error(result.error || '停止失败，请重试');
       setError('');
+      setStopping(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : '停止失败，请重试');
       setStopping(false);

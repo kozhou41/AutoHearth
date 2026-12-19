@@ -31,10 +31,12 @@ jobs:
   build-macos:
     name: Build & Verify macOS Apple Silicon (arm64)
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 60
     outputs:
       release_tag: ${{ steps.meta.outputs.release_tag }}
       app_version: ${{ steps.meta.outputs.app_version }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      target_sha: ${{ steps.meta.outputs.target_sha }}
       signed_mode: ${{ steps.sign_setup.outputs.signed_mode }}
 
     steps:
@@ -58,15 +60,27 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
           fi
           VERSION="${TAG#v}"
+          IS_PRE="false"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.prerelease }}" = "true" ]; then
+            IS_PRE="true"
+          elif [[ "$TAG" == *-* ]]; then
+            IS_PRE="true"
+          fi
           echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "app_version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "Building macOS release tag=${TAG} (version=${VERSION})"
+          echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
+          echo "target_sha=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Building macOS release tag=${TAG} (version=${VERSION}, prerelease=${IS_PRE}, sha=${GITHUB_SHA})"
 
       - name: Set up uv & Python 3.12
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
           python-version: "3.12"
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
 
       - name: Run Python regression tests
         run: |
@@ -78,7 +92,7 @@ jobs:
         with:
           version: 8
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -89,7 +103,7 @@ jobs:
           pnpm --dir desktop install --frozen-lockfile
 
       - name: Run Frontend & Desktop tests
-        run: node --experimental-strip-types --test frontend/tests/matchOverlay.test.mjs frontend/tests/windowsBootstrap.test.mjs frontend/tests/hearthstoneArt.test.mjs frontend/tests/rpcBridge.test.mjs frontend/tests/renderGuard.test.mjs
+        run: node --experimental-strip-types --test frontend/tests/matchOverlay.test.mjs frontend/tests/windowsBootstrap.test.mjs frontend/tests/hearthstoneArt.test.mjs frontend/tests/rpcBridge.test.mjs frontend/tests/renderGuard.test.mjs frontend/tests/bundledRuntime.test.mjs
 
       - name: Sync version into desktop/package.json
         shell: bash
@@ -165,7 +179,7 @@ jobs:
   build-windows:
     name: Build & Verify Windows (x64)
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
     outputs:
       release_tag: ${{ steps.meta.outputs.release_tag }}
       app_version: ${{ steps.meta.outputs.app_version }}
@@ -201,6 +215,10 @@ jobs:
           enable-cache: true
           python-version: "3.12"
 
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
       - name: Run Python regression tests
         shell: bash
         run: |
@@ -212,7 +230,7 @@ jobs:
         with:
           version: 8
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -225,7 +243,7 @@ jobs:
 
       - name: Run Frontend & Desktop tests
         shell: bash
-        run: node --experimental-strip-types --test frontend/tests/matchOverlay.test.mjs frontend/tests/windowsBootstrap.test.mjs frontend/tests/hearthstoneArt.test.mjs frontend/tests/rpcBridge.test.mjs frontend/tests/renderGuard.test.mjs
+        run: node --experimental-strip-types --test frontend/tests/matchOverlay.test.mjs frontend/tests/windowsBootstrap.test.mjs frontend/tests/hearthstoneArt.test.mjs frontend/tests/rpcBridge.test.mjs frontend/tests/renderGuard.test.mjs frontend/tests/bundledRuntime.test.mjs
 
       - name: Sync version into desktop/package.json
         shell: bash
@@ -266,7 +284,7 @@ jobs:
     name: Publish GitHub Release (macOS & Windows)
     needs: [build-macos, build-windows]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
 
     steps:
       - name: Download macOS release artifacts
@@ -299,12 +317,13 @@ jobs:
           ### 安装说明 · Windows 10 / 11（x64）
           1. 下载 **`HearthStoneHelm-Setup-__VER__-win-x64.exe`**（标准安装包）或 **`HearthStoneHelm-Portable-__VER__-win-x64.exe`**（绿色便携版）；
           2. 安装包与便携版均已内嵌 **`requireAdministrator`** 提权清单，双击运行后在 UAC 弹窗点击「是」即自动以管理员身份启动（确保鼠标点击、全局急停 `Ctrl + Q` 与一键拉起炉石盒子可用）；
-          3. 在 **作战中枢** 可自由切换三种决策模式：**HearthPilot 本地模型**、**盒子 DOM（9222 直读）**、**盒子 OCR**，支持一键「启动盒子 / 校验区域 / 校准推荐区域 / 对齐 1920×1080」与盒子掉线自动重拉守护。
+          3. 内置 CPU 推理、模拟器及 OCR 模型。NVIDIA 用户可在「模型训练」按需下载 CUDA 组件，验证通过后重启生效。盒子模式需自行安装炉石盒子。
+          4. 在 **作战中枢** 可自由切换三种决策模式：**HearthPilot 本地模型**、**盒子 DOM（9222 直读）**、**盒子 OCR**，支持一键「启动盒子 / 校验区域 / 校准推荐区域 / 对齐 1920×1080」与盒子掉线自动重拉守护。
 
           ### 安装说明 · macOS Apple Silicon（arm64）
           1. 下载 **`HearthStoneHelm-__VER__-arm64.dmg`**（或 `HearthStoneHelm-__VER__-arm64-mac.zip`）；
           2. 将 **`HearthStoneHelm.app`** 拖入 `/Applications` 并启动；
-          3. 首次启动会自动弹出 **3 步新手引导**：依次完成 macOS 辅助功能 / 屏幕录制授权与依赖一键下载（支持清华 TUNA / 中科大 USTC / 官方源），内置 PyTorch Metal MPS 加速。
+          3. 已内置 Python、PyTorch、.NET 10 运行时和默认模型。首次使用仅需授予 macOS 辅助功能和屏幕录制权限。仅训练可跳过授权。
           EOF
 
           if [ "$SIGNED" = "adhoc" ]; then
@@ -342,10 +361,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.build-macos.outputs.release_tag }}
+          target_commitish: ${{ needs.build-macos.outputs.target_sha }}
           name: HearthStoneHelm ${{ needs.build-macos.outputs.release_tag }} (macOS & Windows)
           body_path: release_notes.md
-          prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || false }}
-          make_latest: ${{ (github.event_name == 'workflow_dispatch' && inputs.prerelease) && 'false' || 'true' }}
+          prerelease: ${{ needs.build-macos.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ needs.build-macos.outputs.is_prerelease == 'true' && 'false' || 'true' }}
           generate_release_notes: true
           files: |
             release-assets/mac/HearthStoneHelm-*-arm64.dmg

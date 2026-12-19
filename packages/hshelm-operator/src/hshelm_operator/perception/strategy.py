@@ -76,6 +76,8 @@ class StrategyState:
         self.my_player_id = log_state.my_player_id
         self.power_options = deepcopy(log_state.power_options)
         self.hand_entry_count = log_state.hand_entry_count
+        self.reset_count = int(getattr(log_state, "reset_count", 0) or 0)
+        self.general_choice_seq = int(getattr(log_state, "general_choice_seq", 0) or 0)
         self.start_of_game_card_count = getattr(
             log_state, "start_of_game_card_count", 0)
 

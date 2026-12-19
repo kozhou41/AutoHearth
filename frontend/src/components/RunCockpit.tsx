@@ -25,7 +25,9 @@ import {
   Eye,
   FlagBanner,
   Flame,
+  FolderOpen,
   GameController,
+  GitBranch,
   MagnifyingGlass,
   Play,
   PlugsConnected,
@@ -66,6 +68,7 @@ interface RunCockpitProps {
   onClearLocalLogs: () => void;
   onOpenInitPage?: () => void;
   onOpenModelManager?: () => void;
+  onOpenEngineManager?: () => void;
 }
 
 function formatDuration(sec: number): string {
@@ -86,6 +89,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
   onClearLocalLogs,
   onOpenInitPage,
   onOpenModelManager,
+  onOpenEngineManager,
 }) => {
   const { message } = AntdApp.useApp();
   const [classFilter, setClassFilter] = useState<string>('ALL');
@@ -109,9 +113,8 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
   const supportsBox = Boolean(
     !isMac && status?.strategy_options?.some((item) => item.key === 'hsbox')
   );
-  const isSdkStrategyKey = (k: string) =>
-    k.startsWith('rule:') || k.startsWith('ext:') || k.startsWith('http:');
-  const sdkServerSelected = isSdkStrategyKey(serverKey);
+  const isExternalSdkKey = (k: string) => k.startsWith('ext:') || k.startsWith('http:');
+  const sdkServerSelected = isExternalSdkKey(serverKey);
   const [decisionMode, setDecisionMode] = useState<'box_ocr' | 'box_dom' | 'hearthpilot' | 'sdk'>(
     sdkServerSelected
       ? 'sdk'
@@ -122,7 +125,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
       : 'box_ocr'
   );
   const [selectedSdkKey, setSelectedSdkKey] = useState<string>(
-    sdkServerSelected ? serverKey : 'rule:tempo'
+    sdkServerSelected ? serverKey : ''
   );
   const [extModalOpen, setExtModalOpen] = useState<boolean>(false);
   const [regionModalOpen, setRegionModalOpen] = useState(false);
@@ -133,6 +136,9 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
   const [availableModels, setAvailableModels] = useState<ManagedModelItem[]>([]);
   const [pickedModelId, setPickedModelId] = useState<string>('');
   const [switchingModelBusy, setSwitchingModelBusy] = useState<'apply' | 'revert' | null>(null);
+  const [engineModalOpen, setEngineModalOpen] = useState(false);
+  const [pickedEngineId, setPickedEngineId] = useState<string>('');
+  const [switchingEngineBusy, setSwitchingEngineBusy] = useState<'apply' | 'revert' | null>(null);
   const boxSelected = supportsBox && (decisionMode === 'box_ocr' || decisionMode === 'box_dom');
   const sdkSelected = decisionMode === 'sdk';
   const startStrategy = boxSelected ? 'hsbox' : sdkSelected ? selectedSdkKey : selectedDeck;
@@ -140,7 +146,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
   useEffect(() => {
     if (!isMac && serverKey === 'hsbox') {
       setDecisionMode(status?.box_dom?.enabled ? 'box_dom' : 'box_ocr');
-    } else if (isSdkStrategyKey(serverKey)) {
+    } else if (isExternalSdkKey(serverKey)) {
       setSelectedSdkKey(serverKey);
       setDecisionMode('sdk');
     } else if (serverKey.startsWith('hearthpilot:')) {
@@ -156,7 +162,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
   }, [status?.strategy_options]);
 
   const sdkStrategyOptions = useMemo(() => {
-    return (status?.strategy_options || []).filter((o) => isSdkStrategyKey(o.key));
+    return (status?.strategy_options || []).filter((o) => isExternalSdkKey(o.key));
   }, [status?.strategy_options]);
 
   const currentSdkOption = useMemo(() => {
@@ -189,7 +195,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
       } else {
         if (nextKey === 'hsbox') {
           setDecisionMode(status?.box_dom?.enabled ? 'box_dom' : 'box_ocr');
-        } else if (isSdkStrategyKey(nextKey)) {
+        } else if (isExternalSdkKey(nextKey)) {
           setDecisionMode('sdk');
           setSelectedSdkKey(nextKey);
         } else {
@@ -227,15 +233,26 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
         );
         await onRefreshStatus();
       } else if (nextMode === 'sdk') {
-        const targetSdk = selectedSdkKey || sdkStrategyOptions[0]?.key || 'rule:tempo';
+        const targetSdk =
+          (isExternalSdkKey(selectedSdkKey) &&
+          sdkStrategyOptions.some((o) => o.key === selectedSdkKey)
+            ? selectedSdkKey
+            : '') ||
+          sdkStrategyOptions[0]?.key ||
+          '';
+        if (!targetSdk) {
+          setExtModalOpen(true);
+          message.info('请先挂载外部策略插件（本地目录 / .zip / 远程 HTTP）');
+          return;
+        }
         const res = await api.saveStrategy(targetSdk);
         if (!res.ok) {
-          message.error(res.error || '切换到开放 SDK 模式失败');
+          message.error(res.error || '切换到外部策略模式失败');
           return;
         }
         setSelectedSdkKey(targetSdk);
         setDecisionMode('sdk');
-        message.success('已切换至「开放 SDK / 外部策略」模式');
+        message.success('已切换至「外部策略」模式');
         await onRefreshStatus();
       } else {
         setDecisionMode('hearthpilot');
@@ -334,8 +351,12 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
   };
 
   const executeStart = async () => {
-    if (!boxSelected && !selectedDeck.startsWith('hearthpilot:')) {
+    if (!boxSelected && !sdkSelected && !selectedDeck.startsWith('hearthpilot:')) {
       message.warning('请先从列表中选择一套训练卡组');
+      return;
+    }
+    if (sdkSelected && !selectedSdkKey) {
+      message.warning('请先选择一套开放 SDK / 外部策略');
       return;
     }
     setBusyAction('start');
@@ -412,7 +433,13 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
         message.error(res.error || '切换推理模型失败');
         return;
       }
-      message.success(`已切换当前推理模型为「${res.active_model?.display_name || ''}」`);
+      if (res.synced_strategy) {
+        setSelectedDeck(res.synced_strategy);
+        setClassFilter('ALL');
+        setCopiedDeckCode(false);
+      }
+      const deckSuffix = res.synced_deck_name ? `，并自动联动套牌「${res.synced_deck_name}」` : '';
+      message.success(`已切换当前推理模型为「${res.active_model?.display_name || ''}」${deckSuffix}`);
       setModelModalOpen(false);
       await onRefreshStatus();
       await onRefreshPilot?.();
@@ -420,6 +447,62 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
       message.error(err instanceof Error ? err.message : '切换模型异常');
     } finally {
       setSwitchingModelBusy(null);
+    }
+  };
+
+  const customEngines = pilotInfo?.custom_engines || [];
+  const activeCustomEngine = useMemo(
+    () => customEngines.find((e) => e.is_active) || null,
+    [customEngines]
+  );
+  const isCustomEngineActive = Boolean(pilotInfo?.environment?.is_custom_pilot_root);
+  const activeEnginePath =
+    activeCustomEngine?.root_path ||
+    pilotInfo?.config?.pilot_root ||
+    pilotInfo?.environment?.pilot_root ||
+    '';
+  const activeEngineDisplayName = useMemo(() => {
+    if (activeCustomEngine?.name) return activeCustomEngine.name;
+    if (isCustomEngineActive && activeEnginePath) {
+      const normalized = activeEnginePath.replace(/[\\/]+$/, '');
+      const parts = normalized.split(/[\\/]/);
+      return parts[parts.length - 1] || '自定义魔改引擎';
+    }
+    return '内置官方 HearthPilot';
+  }, [activeCustomEngine, isCustomEngineActive, activeEnginePath]);
+
+  const openSwitchEngineModal = () => {
+    setPickedEngineId(activeCustomEngine?.id || '');
+    setEngineModalOpen(true);
+    void onRefreshPilot?.();
+  };
+
+  const handleOpenPath = async (dirPath: string) => {
+    if (!dirPath || !window.hsDesktop?.openPath) return;
+    const res = await window.hsDesktop.openPath(dirPath);
+    if (!res.ok) {
+      message.error(res.error || '打开目录失败');
+    }
+  };
+
+  const handleApplyPickedEngine = async (overrideId?: string) => {
+    const nextId = overrideId !== undefined ? overrideId : pickedEngineId;
+    setSwitchingEngineBusy(nextId ? 'apply' : 'revert');
+    try {
+      const res = await api.activateCustomPilotEngine(nextId);
+      if (!res.ok) {
+        message.error(res.error || '切换 HearthPilot 引擎失败');
+        return;
+      }
+      message.success(
+        res.message || (nextId ? '已切换至所选魔改引擎' : '已恢复内置官方 HearthPilot 引擎')
+      );
+      setEngineModalOpen(false);
+      await Promise.all([onRefreshPilot?.(), onRefreshStatus()]);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '切换引擎异常');
+    } finally {
+      setSwitchingEngineBusy(null);
     }
   };
 
@@ -443,13 +526,19 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
   };
 
   const toggleAdvisor = async () => {
-    if (!advising && (!selectedDeck || !selectedDeck.startsWith('hearthpilot:'))) {
-      message.warning('请先从列表中选择一套训练卡组');
+    const advisorStrategy = sdkSelected ? selectedSdkKey : selectedDeck;
+    if (
+      !advising &&
+      (!advisorStrategy || (!sdkSelected && !advisorStrategy.startsWith('hearthpilot:')))
+    ) {
+      message.warning(
+        sdkSelected ? '请先选择一套开放 SDK / 外部策略' : '请先从列表中选择一套训练卡组'
+      );
       return;
     }
     setBusyAction('advisor');
     try {
-      const result = await api.setAdvisor(!advising, selectedDeck);
+      const result = await api.setAdvisor(!advising, advisorStrategy);
       if (!result.ok) {
         message.error(result.error || 'AI 提示模式切换失败');
         return;
@@ -637,6 +726,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
     const list: LiveServiceItem[] = [];
     if (Array.isArray(status.live_services)) {
       for (const svc of status.live_services) {
+        if ((sdkSelected || boxSelected) && svc.key === 'hearthpilot') continue;
         if (!svc.running) {
           list.push(svc);
         }
@@ -650,7 +740,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
           detail: '《炉石传说》未启动',
         });
       }
-      if (pilotInfo && !pilotInfo.environment?.ready) {
+      if (!sdkSelected && !boxSelected && pilotInfo && !pilotInfo.environment?.ready) {
         list.push({
           key: 'hearthpilot',
           label: 'HearthPilot 推理引擎',
@@ -678,7 +768,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
       }
     }
     return list;
-  }, [connected, status, hsProcessAlive, pilotInfo, hostPlatform]);
+  }, [connected, status, hsProcessAlive, pilotInfo, hostPlatform, sdkSelected, boxSelected]);
 
   return (
     <div>
@@ -738,7 +828,9 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                       { value: 'box_ocr', label: '盒子 OCR', disabled: isMac },
                       { value: 'box_dom', label: '盒子 DOM', disabled: isMac },
                       { value: 'hearthpilot', label: 'HearthPilot' },
-                      { value: 'sdk', label: '开放 SDK / 外部策略' },
+                      ...(sdkStrategyOptions.length > 0 || decisionMode === 'sdk'
+                        ? [{ value: 'sdk', label: '外部策略 (SDK)' }]
+                        : []),
                     ]}
                     onChange={(value) =>
                       void handleSelectDecisionMode(
@@ -746,12 +838,6 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                       )
                     }
                   />
-                  <Button
-                    icon={<PlugsConnected size={14} weight="bold" />}
-                    onClick={() => setExtModalOpen(true)}
-                  >
-                    外部策略
-                  </Button>
                 </Space>
               </div>
 
@@ -768,20 +854,39 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <Text strong style={{ fontSize: 13 }}>当前 SDK 策略</Text>
-                  <Tag bordered={false} color="processing" style={{ margin: 0 }}>
-                    {selectedSdkKey.startsWith('rule:')
-                      ? '内置零显卡规则'
-                      : '子进程 / HTTP 隔离'}
-                  </Tag>
+                  <Space size={8}>
+                    <Text strong style={{ fontSize: 13 }}>当前外部策略</Text>
+                    <Tag bordered={false} color="processing" style={{ margin: 0 }}>
+                      子进程 / HTTP 隔离
+                    </Tag>
+                  </Space>
+                  <Button
+                    size="small"
+                    icon={<PlugsConnected size={13} weight="bold" />}
+                    onClick={() => setExtModalOpen(true)}
+                  >
+                    管理插件
+                  </Button>
                 </div>
-                <Select
-                  style={{ width: '100%' }}
-                  disabled={isRunning || advising}
-                  value={selectedSdkKey}
-                  options={sdkStrategyOptions.map((o) => ({ value: o.key, label: o.label }))}
-                  onChange={(k) => void handleSelectDeck(k)}
-                />
+                {sdkStrategyOptions.length > 0 ? (
+                  <Select
+                    style={{ width: '100%' }}
+                    disabled={isRunning || advising}
+                    value={selectedSdkKey || undefined}
+                    placeholder="选择已挂载的外部策略"
+                    options={sdkStrategyOptions.map((o) => ({ value: o.key, label: o.label }))}
+                    onChange={(k) => void handleSelectDeck(k)}
+                  />
+                ) : (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                    <Text type="secondary" style={{ fontSize: 12.5 }}>
+                      当前未挂载任何外部策略插件，可点击右侧导入或切回 HearthPilot。
+                    </Text>
+                    <Button size="small" onClick={() => setExtModalOpen(true)}>
+                      去挂载
+                    </Button>
+                  </div>
+                )}
               </div>
             ) : boxSelected ? (
               <div
@@ -872,6 +977,45 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
               </div>
             ) : (
             <fieldset disabled={advising} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
+              <div className="hs-inference-bar" style={{ marginBottom: 8 }}>
+                <Space size={8} wrap>
+                  <GitBranch size={15} weight="duotone" style={{ color: 'var(--hs-accent)' }} />
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    当前引擎源码
+                  </Text>
+                  <Text strong style={{ fontSize: 13 }}>
+                    {activeEngineDisplayName}
+                  </Text>
+                  <Tag
+                    bordered={false}
+                    color={isCustomEngineActive ? 'purple' : 'blue'}
+                    style={{ margin: 0, fontSize: 11 }}
+                  >
+                    {isCustomEngineActive ? '自定义魔改引擎' : '内置官方引擎'}
+                  </Tag>
+                </Space>
+                <Space size={6}>
+                  {window.hsDesktop?.openPath && activeEnginePath && (
+                    <Tooltip title={`打开目录：${activeEnginePath}`}>
+                      <Button
+                        size="small"
+                        icon={<FolderOpen size={13} />}
+                        onClick={() => void handleOpenPath(activeEnginePath)}
+                        style={{ borderRadius: 8 }}
+                      />
+                    </Tooltip>
+                  )}
+                  <Button
+                    size="small"
+                    disabled={isRunning || Boolean(busyAction)}
+                    onClick={openSwitchEngineModal}
+                    style={{ borderRadius: 8, fontWeight: 600, fontSize: 12 }}
+                  >
+                    切换引擎
+                  </Button>
+                </Space>
+              </div>
+
               <div className="hs-inference-bar">
                 <Space size={8} wrap>
                   <Cube size={15} weight="duotone" style={{ color: 'var(--hs-accent)' }} />
@@ -1114,7 +1258,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                     {!boxSelected && <button
                       type="button"
                       className={`hs-mode-cta is-hint ${advising ? 'is-active' : ''}`}
-                      disabled={(!selectedDeck && !advising) || busyAction === 'start' || !connected}
+                      disabled={(!(sdkSelected ? selectedSdkKey : selectedDeck) && !advising) || busyAction === 'start' || !connected}
                       onClick={() => void toggleAdvisor()}
                     >
                       <span className="hs-mode-icon">
@@ -1394,7 +1538,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
           </Space>
           {unstartedServices.some((s) => s.key.startsWith('perm_')) && onOpenInitPage && (
             <Button size="small" type="primary" ghost onClick={onOpenInitPage} style={{ borderRadius: 8 }}>
-              前往授权向导 →
+              检查系统授权
             </Button>
           )}
         </div>
@@ -1412,7 +1556,13 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                   weight="fill"
                   style={{ color: advising ? 'var(--hs-emerald)' : 'var(--hs-accent)' }}
                 />
-                <span>{boxSelected ? '炉石盒子推荐' : 'HearthPilot 实时策略决策链'}</span>
+                <span>
+                  {boxSelected
+                    ? '炉石盒子推荐'
+                    : sdkSelected
+                      ? '开放 SDK 实时策略决策'
+                      : 'HearthPilot 实时策略决策链'}
+                </span>
               </div>
               <Space size={6}>
                 {advising && (
@@ -1522,7 +1672,9 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                   <Text type="secondary" style={{ fontSize: 12.5, marginTop: 4, maxWidth: 340 }}>
                     {advising
                       ? '开局后将在炉石窗口左上角显示透明推荐浮窗，并同步在此处展示完整步骤链。'
-                      : '选好上方训练卡组后，可按需选择全自动操作或只读提示浮窗：'}
+                      : sdkSelected
+                        ? '选好上方开放 SDK / 外部策略后，可按需选择全自动操作或只读提示浮窗：'
+                        : '选好上方训练卡组后，可按需选择全自动操作或只读提示浮窗：'}
                   </Text>
                   {!advising && (
                     <div className="hs-strategy-empty-modes">
@@ -1859,6 +2011,138 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
               ),
             }))}
           />
+        </div>
+      </Modal>
+
+      <Modal
+        open={engineModalOpen}
+        title="切换 HearthPilot 引擎源码"
+        onCancel={() => !switchingEngineBusy && setEngineModalOpen(false)}
+        footer={[
+          onOpenEngineManager ? (
+            <Button
+              key="manage"
+              type="link"
+              style={{ float: 'left', paddingLeft: 0 }}
+              onClick={() => {
+                setEngineModalOpen(false);
+                onOpenEngineManager();
+              }}
+            >
+              上传 / Git 拉取魔改 →
+            </Button>
+          ) : null,
+          isCustomEngineActive ? (
+            <Button
+              key="builtin"
+              loading={switchingEngineBusy === 'revert'}
+              disabled={switchingEngineBusy === 'apply'}
+              onClick={() => void handleApplyPickedEngine('')}
+            >
+              恢复内置官方
+            </Button>
+          ) : null,
+          <Button
+            key="apply"
+            type="primary"
+            loading={switchingEngineBusy === 'apply'}
+            disabled={switchingEngineBusy === 'revert'}
+            onClick={() => void handleApplyPickedEngine()}
+          >
+            应用引擎
+          </Button>,
+        ]}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 8 }}>
+          <Text type="secondary" style={{ fontSize: 12.5 }}>
+            选择实战推理与训练使用的 HearthPilot 源码及 C# 模拟器（切换后自动清理模块缓存并热重置引擎）：
+          </Text>
+          <Select
+            size="large"
+            style={{ width: '100%' }}
+            value={pickedEngineId}
+            onChange={setPickedEngineId}
+            options={[
+              {
+                value: '',
+                label: (
+                  <Space size={8}>
+                    <span style={{ fontWeight: 600 }}>内置官方 HearthPilot</span>
+                    <Tag bordered={false} color="blue" style={{ margin: 0, fontSize: 11 }}>
+                      官方内置
+                    </Tag>
+                    {!isCustomEngineActive && (
+                      <Tag bordered={false} color="cyan" style={{ margin: 0, fontSize: 11 }}>
+                        当前启用
+                      </Tag>
+                    )}
+                  </Space>
+                ),
+              },
+              ...customEngines.map((eng) => ({
+                value: eng.id,
+                label: (
+                  <Space size={8}>
+                    <span style={{ fontWeight: 600 }}>{eng.name}</span>
+                    <Tag bordered={false} color="purple" style={{ margin: 0, fontSize: 11 }}>
+                      {eng.source_label}
+                      {eng.branch ? ` · ${eng.branch}` : ''}
+                    </Tag>
+                    <Tag
+                      bordered={false}
+                      color={eng.dll_ready ? 'cyan' : 'warning'}
+                      style={{ margin: 0, fontSize: 11 }}
+                    >
+                      {eng.dll_ready ? 'DLL 已就绪' : '待编译'}
+                    </Tag>
+                    {eng.is_active && (
+                      <Tag bordered={false} color="green" style={{ margin: 0, fontSize: 11 }}>
+                        当前启用
+                      </Tag>
+                    )}
+                  </Space>
+                ),
+              })),
+            ]}
+          />
+          {(() => {
+            const targetEng = customEngines.find((e) => e.id === pickedEngineId);
+            const previewPath = targetEng
+              ? targetEng.root_path
+              : !isCustomEngineActive
+              ? activeEnginePath
+              : '';
+            if (!previewPath) return null;
+            return (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '6px 10px',
+                  borderRadius: 8,
+                  background: 'var(--hs-card-elevated)',
+                  border: '1px solid var(--hs-shell-ring)',
+                }}
+              >
+                <Text type="secondary" style={{ fontSize: 11.5 }} ellipsis={{ tooltip: previewPath }}>
+                  {previewPath}
+                </Text>
+                {window.hsDesktop?.openPath && (
+                  <Button
+                    size="small"
+                    type="link"
+                    icon={<FolderOpen size={13} />}
+                    onClick={() => void handleOpenPath(previewPath)}
+                    style={{ paddingInline: 4, flexShrink: 0 }}
+                  >
+                    打开目录
+                  </Button>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </Modal>
 

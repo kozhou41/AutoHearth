@@ -238,6 +238,91 @@ class SdkReadOnlyAdvisor:
             if self._bridge is not None:
                 self._bridge.reset_game()
 
+    @staticmethod
+    def _decision_key(state: Any, snap: Any, *, turn: int, mulligan: bool, ours: bool) -> Any:
+        step = str(getattr(state, "game_step", "") or "").upper()
+        has_choice = bool(
+            getattr(state, "discover_choice_count", None)
+            or getattr(state, "general_choice_cards", None)
+        )
+        if mulligan:
+            hand = getattr(snap, "my_hand_cards", ()) or ()
+            if not hand:
+                return None
+            return (
+                "mulligan",
+                turn,
+                getattr(state, "game_generation", 0),
+                tuple((getattr(c, "entity_id", None), getattr(c, "card_id", "")) for c in hand),
+            )
+        if not ours and not has_choice:
+            return None
+        if not has_choice and step and step not in ("MAIN_ACTION",):
+            return None
+        hand_sig = tuple(
+            (getattr(c, "entity_id", None), getattr(c, "card_id", ""), int(getattr(c, "current_cost", 0) or 0))
+            for c in (getattr(snap, "my_hand_cards", ()) or ())
+        )
+        my_minions_sig = tuple(
+            (
+                getattr(m, "entity_id", None),
+                int(getattr(m, "attack", 0) or 0),
+                int(getattr(m, "health", 0) or 0),
+                bool(getattr(m, "can_attack_minion", False)),
+                bool(getattr(m, "can_beat_face", False)),
+                int(getattr(m, "zone_pos", 0) or 0),
+            )
+            for m in (getattr(snap, "my_minions", ()) or ())
+        )
+        my_locs_sig = tuple(
+            (
+                getattr(loc, "entity_id", None),
+                int(getattr(loc, "durability", 0) or 0),
+                bool(getattr(loc, "can_activate", False)),
+                int(getattr(loc, "zone_pos", 0) or 0),
+            )
+            for loc in (getattr(snap, "my_locations", ()) or ())
+        )
+        opp_minions_sig = tuple(
+            (
+                getattr(m, "entity_id", None),
+                int(getattr(m, "attack", 0) or 0),
+                int(getattr(m, "health", 0) or 0),
+                bool(getattr(m, "taunt", False)),
+                bool(getattr(m, "divine_shield", False)),
+                int(getattr(m, "zone_pos", 0) or 0),
+            )
+            for m in (getattr(snap, "oppo_minions", ()) or ())
+        )
+        my_hero = getattr(snap, "my_hero", None)
+        opp_hero = getattr(snap, "oppo_hero", None)
+        hp = getattr(snap, "my_hero_power", None)
+        choice_cards = tuple(sorted((getattr(snap, "general_choice_cards", None) or {}).items()))
+        return (
+            "choice" if has_choice else "main",
+            turn,
+            getattr(state, "game_generation", 0),
+            getattr(state, "reset_count", 0),
+            getattr(state, "general_choice_seq", 0) if has_choice else 0,
+            getattr(state, "general_choice_id", None) if has_choice else None,
+            choice_cards,
+            int(getattr(snap, "my_last_mana", 0) or 0),
+            hand_sig,
+            my_minions_sig,
+            my_locs_sig,
+            opp_minions_sig,
+            (
+                int(getattr(my_hero, "attack", 0) or 0) if my_hero else 0,
+                bool(getattr(my_hero, "exhausted", True)) if my_hero else True,
+                int(getattr(opp_hero, "health", 0) or 0) if opp_hero else 0,
+            ),
+            (
+                getattr(hp, "card_id", "") if hp else "",
+                bool(getattr(hp, "exhausted", True)) if hp else True,
+                int(getattr(hp, "current_cost", 2) or 2) if hp else 2,
+            ),
+        )
+
     def poll(self) -> None:
         import time as _time
         from hshelm_operator.perception.power_log import find_latest_power_log
@@ -257,21 +342,36 @@ class SdkReadOnlyAdvisor:
         mulligan = state.game_step == "BEGIN_MULLIGAN"
         ours = state.is_my_turn
         previous = self.match or {}
-        key = (turn, state.revision, mulligan, state.general_choice_id) if (ours or mulligan) else None
-        changed = key != self._decision or turn != previous.get("turn")
+        snap = StrategyState(state)
+        snap.log_revision = state.revision
+        key = self._decision_key(state, snap, turn=turn, mulligan=mulligan, ours=ours)
+        phase_changed = (
+            turn != previous.get("turn")
+            or ours != previous.get("our_turn")
+            or mulligan != previous.get("mulligan")
+        )
+        changed = key != self._decision or phase_changed
+        keep_prev_rec = bool(
+            previous.get("recommendation")
+            and not phase_changed
+            and (ours or mulligan)
+            and key is not None
+        )
         self.match = {
             "id": previous.get("id") or str(_time.monotonic_ns()),
             "started": previous.get("started") or _time.time(),
             "turn": turn,
             "our_turn": ours,
             "mulligan": mulligan,
-            "recommendation": None if changed else previous.get("recommendation"),
+            "recommendation": previous.get("recommendation") if keep_prev_rec else None,
         }
         if turn != previous.get("turn") or ours != previous.get("our_turn"):
             self.emit("起手换牌" if mulligan else ("我方回合开始" if ours else "对手回合开始"))
-        snap = StrategyState(state)
-        snap.log_revision = state.revision
-        if not key or not changed or self.stopped.is_set() or self._bridge is None:
+        if key is None:
+            if not ours and not mulligan:
+                self._decision = None
+            return
+        if not changed or self.stopped.is_set() or self._bridge is None:
             return
         self._reports.clear()
         if mulligan:
@@ -281,12 +381,19 @@ class SdkReadOnlyAdvisor:
         else:
             actions, _ = self._bridge.plan(snap, 0, stopped=self.stopped.is_set)
             if not actions:
+                self._decision = key
                 return
             fallback = actions[0].raw_instruction
         if self.stopped.is_set():
             return
+        match = self.match
+        self._read(path)
+        if self.match is not match or not self._state.available or self._state.is_end:
+            if not self._state.available or self._state.is_end:
+                self.match = None
+            return
         text = self._reports[-1] if self._reports else f"[策略推荐] T{turn} 推荐：{fallback}"
         text = text.replace("当前执行：", "当前推荐：")
         self._decision = key
-        self.match = {**self.match, "recommendation": text}
+        self.match = {**match, "recommendation": text}
         self.emit(text)

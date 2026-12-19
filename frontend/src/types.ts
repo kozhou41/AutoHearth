@@ -451,7 +451,7 @@ export interface PairedEvaluationReport {
   before_model_name: string;
   after_model_id: string;
   after_model_name: string;
-  scope: 'run' | 'pool' | string;
+  scope: 'run' | 'deck' | 'pool' | string;
   scope_label: string;
   primary_deck_label: string;
   opponent_label: string;
@@ -527,7 +527,7 @@ export interface EvaluationJobStatus {
   eval_id: string;
   before_model_id: string;
   after_model_id: string;
-  scope: 'run' | 'pool' | string;
+  scope: 'run' | 'deck' | 'pool' | string;
   games_per_model: number;
   games_done: number;
   games_total: number;
@@ -638,7 +638,7 @@ export interface EvaluationJobSummary {
   before_model_name: string;
   after_model_id: string;
   after_model_name: string;
-  scope: 'run' | 'pool' | string;
+  scope: 'run' | 'deck' | 'pool' | string;
   scope_label: string;
   primary_deck_label: string;
   opponent_label: string;
@@ -708,6 +708,25 @@ export interface RegionsPreviewResponse {
   generated_at?: string;
 }
 
+export interface CustomPilotEngineItem {
+  id: string;
+  name: string;
+  source_type: 'zip' | 'git' | string;
+  source_label: string;
+  source_url: string;
+  branch: string;
+  root_path: string;
+  root_rel: string;
+  is_active: boolean;
+  dll_ready: boolean;
+  has_csproj: boolean;
+  csharp_feature_diff: boolean;
+  checkpoints: string[];
+  checkpoint_count: number;
+  size_mb: number;
+  created_at: number;
+}
+
 export interface HearthPilotEndpointInfo {
   ok: boolean;
   environment: {
@@ -731,6 +750,7 @@ export interface HearthPilotEndpointInfo {
     ev_prior_lambda: number;
     deck_file: string;
   };
+  custom_engines?: CustomPilotEngineItem[];
 }
 
 export interface EnvMirrorOption {

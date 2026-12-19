@@ -125,16 +125,20 @@ def _make_state(
 
 # ------------------------------------------------------------------ 1. macOS DisplayMapping & Letterbox
 def test_macos_16_10_letterbox_display_mapping():
+    mac_plat.clear_letterbox_cache()
     fake_win = mac_plat.MacWindowInfo(
         window_id=42, pid=999, left=0.0, top=33.0, width=1512.0, height=949.0,
         title="炉石传说", owner="Hearthstone",
     )
-    with patch.object(mac_plat, "find_window_by_id", return_value=fake_win):
+    # Case A: Native 16:10 (no black letterbox bars) -> height-fit across full 1512x949
+    with (
+        patch.object(mac_plat, "find_window_by_id", return_value=fake_win),
+        patch.object(mac_plat, "_capture_cg_window_rect_bgr", return_value=np.full((949, 1512, 3), 120, dtype=np.uint8)),
+        patch.object(mac_plat, "_estimate_unity_fullscreen_insets", return_value=None),
+    ):
         geom = mac_plat.get_letterbox_client_geometry(42)
     assert geom is not None
     rect, origin = geom
-    # Unity Hearthstone uses height-fit scaling on 16:10 (rate = 949 / 1080 = 0.8787):
-    # logical 1920x1080 board maps to 1687x949 centered horizontally (origin_x = -88, origin_y = 33).
     assert rect == (0, 0, 1687, 949)
     assert -89 <= origin[0] <= -87
     assert origin[1] == 33
@@ -147,13 +151,74 @@ def test_macos_16_10_letterbox_display_mapping():
     assert mapping is not None
     assert mapping.compatible()
     assert abs(mapping.scale_x - mapping.scale_y) < 0.01
-    # Center of logical 1920x1080 board (960, 540) maps to center of 1512x949 window (756, 508)
     cx, cy = mapping.to_screen(960, 540)
     assert 754 <= cx <= 758
     assert 506 <= cy <= 510
 
+    # Case B: MacBook Pro 14" 16:10 fullscreen running 16:9-ish Unity render target (3024x1718 -> 1512x859)
+    # with symmetric 45pt pure-black Metal letterbox bars at top and bottom.
+    mac_plat.clear_letterbox_cache()
+    letterboxed_frame = np.zeros((949, 1512, 3), dtype=np.uint8)
+    letterboxed_frame[45:904, :, :] = 140
+    with (
+        patch.object(mac_plat, "find_window_by_id", return_value=fake_win),
+        patch.object(mac_plat, "_capture_cg_window_rect_bgr", return_value=letterboxed_frame),
+    ):
+        lb_geom = mac_plat.get_letterbox_client_geometry(42)
+    assert lb_geom is not None
+    lb_rect, lb_origin = lb_geom
+    assert lb_rect == (0, 0, 1527, 859)
+    assert -9 <= lb_origin[0] <= -7
+    assert lb_origin[1] == 78
+
+    lb_map = display_mapping.display_mapping(
+        42,
+        rect_reader=lambda _h: lb_rect,
+        origin_reader=lambda _h, _l, _t: lb_origin,
+    )
+    assert lb_map is not None and lb_map.compatible()
+    # Hand slot 1 (y=1016) must land cleanly ABOVE the bottom 45pt black bar (y <= 937)!
+    h1_box = hand_card_box(0, 5)
+    hx, hy = lb_map.to_screen(*h1_box.center)
+    assert 500 <= hx <= 560
+    assert 860 <= hy <= 910
+
+
+def test_macos_letterbox_detector_and_plist_fallback(tmp_path: Path):
+    import plistlib
+
+    # 1) Vertical symmetric letterbox (45pt bars on 1512x949)
+    v_img = np.zeros((949, 1512, 3), dtype=np.uint8)
+    v_img[45:904, :, :] = 90
+    assert mac_plat._detect_letterbox_insets_from_image(v_img, client_w=1512.0, client_h=949.0) == (0.0, 45.0, 0.0, 45.0)
+
+    # 2) Horizontal symmetric pillarbox on 21:9 ultrawide (440pt sidebars on 3440x1440)
+    h_img = np.zeros((1440, 3440, 3), dtype=np.uint8)
+    h_img[:, 440:3000, :] = 110
+    assert mac_plat._detect_letterbox_insets_from_image(h_img, client_w=3440.0, client_h=1440.0) == (440.0, 0.0, 440.0, 0.0)
+
+    # 3) All-black transition fade must return None so caller preserves last valid geometry
+    black = np.zeros((949, 1512, 3), dtype=np.uint8)
+    assert mac_plat._detect_letterbox_insets_from_image(black, client_w=1512.0, client_h=949.0) is None
+
+    # 4) Unity plist fallback reproduces exact 45pt insets for 3024x1718 fullscreen on 1512x949
+    plist_file = tmp_path / "unity.Hearthstone.plist"
+    with plist_file.open("wb") as fh:
+        plistlib.dump(
+            {
+                "Screenmanager Fullscreen mode": 1,
+                "Screenmanager Resolution Width": 3024,
+                "Screenmanager Resolution Height": 1718,
+            },
+            fh,
+        )
+    est = mac_plat._estimate_unity_fullscreen_insets(1512.0, 949.0, plist_path=plist_file)
+    assert est is not None
+    assert est[0] == 0.0 and abs(est[1] - 45.0) < 0.2 and abs(est[3] - 45.0) < 0.2
+
 
 def test_macos_windowed_titlebar_and_negative_monitor():
+    mac_plat.clear_letterbox_cache()
     # Windowed 1280x720 + 28pt titlebar on a left-side external display at x=-1920
     fake_win = mac_plat.MacWindowInfo(
         window_id=77, pid=1001, left=-1920.0, top=100.0, width=1280.0, height=748.0,
@@ -1765,6 +1830,138 @@ def test_prepare_action_displays_prepare_instead_of_trade():
     assert trade_out.executed is True
     assert "交易2号位手牌" in trade_out.adapted.description
     assert trade_out.execution.message == "已交易手牌：可交易法术"
+
+
+def test_model_target_deck_inference_and_activation_auto_sync(tmp_path: Path, monkeypatch):
+    """Switching to a deck-specific HearthPilot model auto-syncs the matching deck strategy."""
+    import json
+    from hshelm_operator.perception import config
+    from hshelm_sim_pilot.planner import HearthPilotPlanner
+    from hshelm_sim_pilot.training_service import HearthPilotTrainingService
+
+    svc = HearthPilotTrainingService(project_root=tmp_path)
+    # 1. Inference rules: deck-specific models match; multi-deck / full-pool models return None
+    assert svc._infer_model_target_deck({
+        "display_name": "HSTF 主厨德（5万局魔改版）",
+        "primary_deck_label": "主厨德",
+        "source": "portable",
+    }) == "主厨德"
+    assert svc._infer_model_target_deck({
+        "display_name": "打脸法-MPS-2h",
+        "primary_deck_label": "打脸法",
+        "source": "trained",
+    }) == "打脸法"
+    # Custom-named trained run (e.g. "直伤法") matches closest built-in Mage archetype via run_meta.json custom_deck_code
+    custom_run_dir = tmp_path / "run_burn_mage"
+    custom_run_dir.mkdir()
+    (custom_run_dir / "run_meta.json").write_text(
+        json.dumps({
+            "primary_deck_label": "直伤法",
+            "custom_deck_code": "AAECAf0EBLKHB4i+B63aB+H2Bw2zhwf5mwfopQeLsQfWsgfWvAeSxAesxgeqyQed2QeT2gf79Qe/jAgAAA==",
+        }),
+        encoding="utf-8",
+    )
+    assert svc._infer_model_target_deck({
+        "display_name": "直伤法-MPS-2h",
+        "primary_deck_label": "直伤法",
+        "source": "trained",
+        "run_dir": str(custom_run_dir),
+    }) == "打脸法"
+    assert svc._infer_model_target_deck({
+        "display_name": "官方权重 · zhuchude",
+        "primary_deck_label": "内置 52 套标准卡组",
+        "source": "official",
+        "source_label": "自定义引擎权重",
+        "checkpoint_path": str(tmp_path / "zhuchude.pt"),
+        "pilot_root": str(tmp_path / "HSTF 主厨德 训练版"),
+    }) == "主厨德"
+    assert svc._infer_model_target_deck({
+        "display_name": "官方 HearthPilot R12a",
+        "primary_deck_label": "内置 52 套标准卡组",
+        "source": "official",
+        "source_label": "官方模型",
+        "filename": "hearthpilot-r12a-eotv3-mild-18k.pt",
+    }) is None
+    assert svc._infer_model_target_deck({
+        "display_name": "全池自博弈 · 12-19 17:52",
+        "primary_deck_label": "全池随机采样",
+        "source": "trained",
+    }) is None
+
+    # 2. End-to-end activation auto-syncs ui_config strategy when currently in HearthPilot mode
+    fake_ckpt = tmp_path / "zhuchude.pt"
+    fake_ckpt.write_bytes(b"stub-checkpoint")
+    cfg_path = tmp_path / "ui_config.json"
+    monkeypatch.setattr(config, "CONFIG_PATH", cfg_path)
+    monkeypatch.setattr(config, "_UI_CONFIG_CACHE", None)
+    config.atomic_write_ui_config({"strategy": "hearthpilot:防战", "hearthpilot": {}}, cfg_path)
+
+    fake_model = {
+        "id": "import:chef-test",
+        "display_name": "HSTF 主厨德（5万局魔改版）",
+        "source": "portable",
+        "source_label": "便携推理模型",
+        "primary_deck_label": "主厨德",
+        "checkpoint_path": str(fake_ckpt),
+        "location_display": "zhuchude.pt",
+        "is_portable": False,
+    }
+    monkeypatch.setattr(svc, "get_model", lambda mid: fake_model if mid == "import:chef-test" else None)
+    monkeypatch.setattr(svc, "list_models", lambda: [fake_model])
+    monkeypatch.setattr(HearthPilotPlanner, "start_client", staticmethod(lambda _paths: SimpleNamespace(stop=lambda: None)))
+
+    res = svc.activate_inference_model("import:chef-test")
+    assert res["ok"] is True
+    assert res["synced_deck_name"] == "主厨德"
+    assert res["synced_strategy"] == "hearthpilot:主厨德"
+    assert config.strategy_setting() == "hearthpilot:主厨德"
+
+    # Does NOT hijack non-HearthPilot modes (e.g. external SDK plugin)
+    config.atomic_write_ui_config({"strategy": "ext:custom.bot", "hearthpilot": {}}, cfg_path)
+    monkeypatch.setattr(config, "strategy_setting", lambda: "ext:custom.bot")
+    res_ext = svc.activate_inference_model("import:chef-test")
+    assert res_ext["synced_strategy"] is None
+    assert res_ext["synced_deck_name"] is None
+
+
+def test_sync_decks_log_auto_follows_cross_class_queued_deck(tmp_path: Path):
+    """When UI strategy is left on Warrior but Hearthstone queues Chef Druid, live Decks.log auto-follows."""
+    from hshelm_sim_pilot.planner import (
+        HearthPilotPlanner,
+        deckstring_card_counts,
+        list_strategy_deck_codes,
+        normalize_deckstring_hero,
+    )
+
+    codes_map = list_strategy_deck_codes()
+    chef_code = codes_map["hearthpilot:主厨德"]
+    assert sum(deckstring_card_counts(chef_code).values()) == 30
+
+    power_log = tmp_path / "Power.log"
+    power_log.write_text("", encoding="utf-8")
+    decks_log = tmp_path / "Decks.log"
+    decks_log.write_text(
+        "I 02:10:01.0000000 Deck Contents Received:\n"
+        "I 02:10:01.0000000 ### 自定义德鲁伊2\n"
+        f"I 02:10:01.0000000 {chef_code}\n"
+        "I 02:10:05.0000000 Finding Game With Deck:\n"
+        "I 02:10:05.0000000 ### 自定义德鲁伊2\n",
+        encoding="utf-8",
+    )
+
+    reports: list[str] = []
+    planner = HearthPilotPlanner(
+        strategy_key="hearthpilot:防战",
+        log_path=power_log,
+        report=reports.append,
+    )
+    assert planner.tracker.deck_name == "防战"
+
+    planner.sync_decks_log(decks_log)
+    assert planner.tracker.deck_name == "主厨德"
+    assert planner.tracker.deck_code == normalize_deckstring_hero(chef_code)
+    assert any("自动跟随" in msg and "主厨德" in msg for msg in reports)
+
 
 
 

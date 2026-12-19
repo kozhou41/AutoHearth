@@ -3,12 +3,12 @@
 
 Example:
     uv run python scripts/export_portable_model.py \
-        --pilot-dir "/Users/counter/Downloads/HSTF 主厨德 训练版" \
-        --ckpt "/Users/counter/Downloads/HSTF 主厨德 训练版/checkpoints/zhuchude.pt" \
-        --name "HSTF 主厨德（5万局魔改版）" \
+        --pilot-dir "/path/to/custom-hearthpilot" \
+        --ckpt "/path/to/custom-hearthpilot/checkpoints/model.pt" \
+        --name "主厨德（魔改便携版）" \
         --deck-name "主厨德" \
         --deck-code "AAECAZICAt3YB6f3Bw71gQfXlwfIrgeqrwesrwfWwAffwAep2Af92QfK5wfl9gep+AeggQicgggAAA==" \
-        --out "/Users/counter/Downloads/zhuchude-portable.zip"
+        --out "/path/to/model-portable.zip"
 """
 
 from __future__ import annotations
@@ -56,6 +56,8 @@ def main() -> int:
         include_source_pt=args.include_source_pt,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if result.get("warning"):
+        print(f"\n⚠️  {result['warning']}", file=sys.stderr)
     return 0
 
 

@@ -41,7 +41,7 @@ from hshelm_operator.core.adapters.legacy.recommendation import ordered_board
 from hshelm_operator.core.domain.recommendation import ActionKind, ProposedAction, SlotRef
 from hshelm_operator.perception.power_log import find_latest_power_log
 
-from .paths import resolve_workspace_roots
+from .paths import resolve_dotnet_cli, resolve_workspace_roots
 
 PROJECT_ROOT, ARRIVER_ROOT, DEFAULT_PILOT_ROOT = resolve_workspace_roots()
 _OLD_GOD_ABILITY_ALIASES = {"BE_013t6": "BE_013t3"}
@@ -237,6 +237,83 @@ def normalize_deckstring_hero(deck_code: str) -> str:
     return code
 
 
+def deckstring_card_counts(deck_code: str) -> dict[int, int]:
+    """Decode a Hearthstone deckstring into `{card_dbf_id: count}` (empty on invalid input)."""
+    code = (deck_code or "").strip()
+    if not code:
+        return {}
+    try:
+        raw = base64.b64decode(code)
+        i = 0
+        z, i = _read_varint(raw, i)
+        ver, i = _read_varint(raw, i)
+        _fmt, i = _read_varint(raw, i)
+        if z != 0 or ver != 1:
+            return {}
+        nh, i = _read_varint(raw, i)
+        for _ in range(nh):
+            _, i = _read_varint(raw, i)
+        counts: dict[int, int] = {}
+        n1, i = _read_varint(raw, i)
+        for _ in range(n1):
+            dbf, i = _read_varint(raw, i)
+            counts[dbf] = counts.get(dbf, 0) + 1
+        n2, i = _read_varint(raw, i)
+        for _ in range(n2):
+            dbf, i = _read_varint(raw, i)
+            counts[dbf] = counts.get(dbf, 0) + 2
+        nn, i = _read_varint(raw, i)
+        for _ in range(nn):
+            dbf, i = _read_varint(raw, i)
+            cnt, i = _read_varint(raw, i)
+            counts[dbf] = counts.get(dbf, 0) + cnt
+        return counts
+    except Exception:
+        return {}
+
+
+def match_live_deck_archetype(
+    live_name: str,
+    live_code: str,
+    decks: dict[str, str],
+) -> str:
+    """Match a live queued Hearthstone deck (name + deckstring) to the closest catalog archetype."""
+    clean_live_name = str(live_name or "").strip()
+    live_class = deckstring_hero_class(live_code)
+    same_class_decks: dict[str, str] = {}
+    for name, code in (decks or {}).items():
+        if not live_class or deckstring_hero_class(code) == live_class:
+            same_class_decks[name] = code
+
+    if clean_live_name:
+        if clean_live_name in same_class_decks:
+            return clean_live_name
+        hits = [name for name in same_class_decks if name and name in clean_live_name]
+        if hits:
+            maximal = [h for h in hits if not any(other != h and h in other for other in hits)]
+            if len(maximal) == 1:
+                return maximal[0]
+
+    live_counts = deckstring_card_counts(live_code)
+    if live_counts and same_class_decks:
+        best_name = ""
+        best_overlap = 0
+        for name, ref_code in same_class_decks.items():
+            ref_counts = deckstring_card_counts(ref_code)
+            if not ref_counts:
+                continue
+            overlap = sum(
+                min(cnt, ref_counts[dbf]) for dbf, cnt in live_counts.items() if dbf in ref_counts
+            )
+            if overlap > best_overlap:
+                best_overlap = overlap
+                best_name = name
+        if best_name and best_overlap >= 12:
+            return best_name
+
+    return clean_live_name or (next(iter(same_class_decks), "") if same_class_decks else "")
+
+
 def parse_decks_log_file(decks_log_path: str | Path | None) -> tuple[dict[str, str], str]:
     """Parse Hearthstone `Decks.log` -> `(deck_codes_by_name, last_queued_deck_name)`."""
     if not decks_log_path:
@@ -404,6 +481,10 @@ def resolve_hearthpilot_paths(
     exp_dir = root / "exp"
     client_dir = root / "client"
     worker_dll = exp_dir / "bin" / "Release" / "net10.0" / "Experiment.dll"
+    runtime = os.getenv("HSHELM_RUNTIME")
+    bundled = bool(runtime and root == DEFAULT_PILOT_ROOT.resolve())
+    if bundled:
+        worker_dll = Path(runtime) / "experiment" / "Experiment.dll"
     bridge_py = exp_dir / "autostone_advisor_bridge.py"
 
     raw_ckpt = str(checkpoint or cfg.get("checkpoint") or "").strip()
@@ -421,7 +502,12 @@ def resolve_hearthpilot_paths(
         ckpt_path = cand
     else:
         found = list_checkpoints(root)
-        ckpt_path = found[0] if found else (root / "checkpoints" / "hearthpilot-r12a-eotv3-mild-18k.pt")
+        if found:
+            ckpt_path = found[0]
+        else:
+            # Weightless community forks (e.g. simulator-only repos) can still reuse built-in official R12a
+            default_found = list_checkpoints(DEFAULT_PILOT_ROOT) if root != DEFAULT_PILOT_ROOT.resolve() else []
+            ckpt_path = default_found[0] if default_found else (root / "checkpoints" / "hearthpilot-r12a-eotv3-mild-18k.pt")
 
     raw_decks = str(deck_file or cfg.get("deck_file") or "").strip()
     if raw_decks:
@@ -434,7 +520,10 @@ def resolve_hearthpilot_paths(
             if candidates:
                 decks_path = candidates[0].resolve()
 
-    dotnet = _resolve_dotnet(str(dotnet_bin or cfg.get("dotnet_bin") or ""))
+    if bundled:
+        dotnet = resolve_dotnet_cli()
+    else:
+        dotnet = _resolve_dotnet(str(dotnet_bin or cfg.get("dotnet_bin") or "")) or resolve_dotnet_cli()
 
     return {
         "pilot_root": root,
@@ -667,6 +756,7 @@ class HearthPilotPlanner:
         self._tailed_path: Optional[Path] = None
         self._tailed_offset: int = 0
         self._decks_log_mtime_ns: int = 0
+        self._last_decks_log_path: Optional[Path] = None
         self._active_local_deck_label: str = deck_name
         self._last_win_prob: Optional[float] = None
         self._last_win_prob_turn: Optional[int] = None
@@ -683,11 +773,39 @@ class HearthPilotPlanner:
         if self._fixed_log_path is None and self._injected_client is None:
             ensure_hearthstone_logging(self._paths["pilot_root"])
 
+    def _current_live_hero_class(self) -> str:
+        """Return our uppercase hero class in the active Power.log match, or '' if unknown."""
+        try:
+            if not getattr(self._tracker, "in_game", False):
+                return ""
+            local_pid = getattr(self._tracker, "local_player_id", None)
+            if not local_pid:
+                return ""
+            return str(self._tracker._hero_class_of(local_pid) or "").strip().upper()
+        except Exception:
+            return ""
+
+    def set_strategy_key(self, strategy_key: str) -> None:
+        """Update the configured HearthPilot deck key and realign the live tracker."""
+        with self._lock:
+            self._strategy_key = str(strategy_key or "").strip()
+            self._decks_log_mtime_ns = 0
+            deck_name, deck_cards, deck_code = self._resolve_deck_profile(
+                self._strategy_key,
+                decks_log_path=self._last_decks_log_path,
+                allow_cross_class=self._last_decks_log_path is not None,
+                expected_hero_class=self._current_live_hero_class(),
+            )
+            self._tracker.set_deck(deck_name, deck_cards, deck_code)
+            self._active_local_deck_label = deck_name
+
     def _resolve_deck_profile(
         self,
         strategy_key: str,
         *,
         decks_log_path: Optional[Path] = None,
+        allow_cross_class: bool = False,
+        expected_hero_class: str = "",
     ) -> tuple[str, list[str], str]:
         profiles, decks = _load_deck_catalog(self._paths["pilot_root"])
         deck_name = ""
@@ -707,22 +825,33 @@ class HearthPilotPlanner:
             if not trained_code and deck_name in decks:
                 trained_code = normalize_deckstring_hero(decks[deck_name])
             if trained_code or trained_cards:
-                # If the active client match in Decks.log queued a deck of the SAME hero class
-                # (e.g. player selected trained "打脸法" and queued their Mage deck with a cosmetic skin
-                # or 1-2 card tweaks), sync the normalized 30-card deckstring while preserving the
-                # user-selected trained `deck_name`!
+                # Sync the live 30-card deckstring from Hearthstone's `Decks.log`.
+                # - Same hero class: always preserve the selected trained deck label with exact live cards.
+                # - Different hero class (when `allow_cross_class=True` during live match sync):
+                #   auto-follow the queued deck in `Decks.log` (matching closest catalog archetype by name
+                #   or card overlap) so forgetting to switch the UI deck dropdown never feeds a wrong class
+                #   into the simulator.
                 if decks_log_path is not None or (self._fixed_log_path is None and self._injected_client is None):
                     local_codes, last_queued = parse_decks_log_file(
                         decks_log_path or _find_latest_decks_log()
                     )
-                    if last_queued and last_queued in local_codes and trained_code:
+                    if last_queued and last_queued in local_codes:
                         live_code = local_codes[last_queued]
-                        if (
-                            live_code
-                            and deckstring_hero_class(live_code)
-                            and deckstring_hero_class(live_code) == deckstring_hero_class(trained_code)
-                        ):
-                            return deck_name, [], live_code
+                        live_class = deckstring_hero_class(live_code)
+                        trained_class = deckstring_hero_class(trained_code)
+                        exp_class = str(expected_hero_class or "").strip().upper()
+                        if live_code and live_class:
+                            if exp_class and live_class != exp_class:
+                                pass
+                            elif trained_class and live_class == trained_class:
+                                return deck_name, [], live_code
+                            elif allow_cross_class:
+                                matched_name = (
+                                    match_live_deck_archetype(last_queued, live_code, decks)
+                                    or last_queued
+                                    or deck_name
+                                )
+                                return matched_name, [], live_code
                 return deck_name, trained_cards, trained_code
 
         # Unit test / offline replay fallback ONLY (live runtime requires user selection in Web UI)
@@ -732,6 +861,27 @@ class HearthPilotPlanner:
 
         raise ValueError("未选择 HearthPilot 训练卡组，请先在 Web 界面中选择并确认本局使用的训练卡组。")
 
+    def _reconcile_tracker_deck_with_live_hero(self) -> None:
+        """Guard against a stale pre-game Decks.log mismatch once Power.log reveals our actual hero class."""
+        actual_class = self._current_live_hero_class()
+        if not actual_class:
+            return
+        current_class = deckstring_hero_class(getattr(self._tracker, "deck_code", ""))
+        if current_class and current_class == actual_class:
+            return
+        archetype, cards, code = self._resolve_deck_profile(
+            self._strategy_key,
+            decks_log_path=self._last_decks_log_path,
+            allow_cross_class=self._last_decks_log_path is not None,
+            expected_hero_class=actual_class,
+        )
+        if code and deckstring_hero_class(code) == actual_class:
+            prev = self._tracker.deck_name
+            self._tracker.set_deck(archetype, cards, code)
+            self._active_local_deck_label = archetype
+            if prev != archetype:
+                self._report(f"[HearthPilot] 已按本局英雄职业自动对齐卡组：{archetype}")
+
     def sync_decks_log(self, decks_log_path: Path) -> None:
         if not decks_log_path.is_file():
             return
@@ -739,15 +889,24 @@ class HearthPilotPlanner:
             mtime_ns = decks_log_path.stat().st_mtime_ns
         except OSError:
             return
+        self._last_decks_log_path = decks_log_path
         if mtime_ns == self._decks_log_mtime_ns:
             return
         self._decks_log_mtime_ns = mtime_ns
         archetype, cards, code = self._resolve_deck_profile(
             self._strategy_key,
             decks_log_path=decks_log_path,
+            allow_cross_class=True,
+            expected_hero_class=self._current_live_hero_class(),
         )
         if code and (archetype != self._tracker.deck_name or code != self._tracker.deck_code):
+            prev_deck = self._tracker.deck_name
             self._tracker.set_deck(archetype, cards, code)
+            self._active_local_deck_label = archetype
+            if prev_deck != archetype:
+                self._report(
+                    f"[HearthPilot] 检测到实盘排入不同职业卡组，已自动跟随「{archetype}」的 30 张实盘构筑"
+                )
 
     # --------------------------------------------------------- Lifecycle & Hot Reload
     def _ensure_client(self):
@@ -996,6 +1155,7 @@ class HearthPilotPlanner:
         with self._lock:
             for line in lines:
                 self._feed_tracker_line(line)
+            self._reconcile_tracker_deck_with_live_hero()
 
     def sync_power_log(self) -> Optional[Path]:
         """Incrementally read any newly appended bytes from the active Power.log."""
@@ -1033,6 +1193,7 @@ class HearthPilotPlanner:
                 if chunk:
                     for line in chunk.splitlines():
                         self._feed_tracker_line(line)
+                    self._reconcile_tracker_deck_with_live_hero()
             except OSError:
                 pass
             return path
@@ -1429,6 +1590,12 @@ class HearthPilotPlanner:
             resp = self._fallback_hand_target_choice(client, payload)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         if not isinstance(resp, dict) or not resp.get("ok"):
+            err = str(resp.get("error") or "未知推理错误") if isinstance(resp, dict) else "推理返回为空"
+            turn = int(getattr(state, "game_num_turns_in_play", 0) or 0)
+            sig = ("choose_error", turn, err)
+            if self._last_logged_plan_sig != sig:
+                self._last_logged_plan_sig = sig
+                self._report(f"[HearthPilot] T{turn} 选择推理返回异常：{err}")
             return [], self._last_win_prob
         win_pct = _extract_win_prob_percent(resp)
         if win_pct is not None:
@@ -1689,6 +1856,12 @@ class HearthPilotPlanner:
         resp = client.advise(payload)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         if not isinstance(resp, dict) or not resp.get("ok"):
+            err = str(resp.get("error") or "未知推理错误") if isinstance(resp, dict) else "推理返回为空"
+            turn = int(getattr(state, "game_num_turns_in_play", 0) or 0)
+            sig = ("advise_error", turn, err)
+            if self._last_logged_plan_sig != sig:
+                self._last_logged_plan_sig = sig
+                self._report(f"[HearthPilot] T{turn} 策略推理返回异常：{err}")
             return [], self._last_win_prob
         win_pct = _extract_win_prob_percent(resp)
         if win_pct is not None:

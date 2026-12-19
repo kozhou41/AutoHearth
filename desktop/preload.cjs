@@ -41,11 +41,13 @@ contextBridge.exposeInMainWorld('hsDesktop', isOverlay ? {
       return '';
     }
   },
-  pickDirectory: (title) => ipcRenderer.invoke('hs:pick-directory', String(title || '')),
+  pickDirectory: (title, defaultPath) =>
+    ipcRenderer.invoke('hs:pick-directory', String(title || ''), String(defaultPath || '')),
+  openPath: (targetPath) => ipcRenderer.invoke('hs:open-path', String(targetPath || '')),
   exportModel: (modelId, kind) =>
     ipcRenderer.invoke('hs:export-model', String(modelId || ''), String(kind || 'weight')),
   probeEnv: () => ipcRenderer.invoke('hs:env-probe'),
-  installEnv: (mirror, boxOnly) => ipcRenderer.invoke('hs:env-install', String(mirror || 'tuna'), boxOnly === true),
+  installEnv: process.argv.includes('--hs-bundled') ? undefined : (mirror, boxOnly) => ipcRenderer.invoke('hs:env-install', String(mirror || 'tuna'), boxOnly === true),
   enterCockpit: (destination) => ipcRenderer.invoke('hs:enter-cockpit', destination),
   openEnvWizard: () => ipcRenderer.invoke('hs:open-env-wizard'),
   checkMacPermissions: () => ipcRenderer.invoke('hs:check-mac-permissions'),

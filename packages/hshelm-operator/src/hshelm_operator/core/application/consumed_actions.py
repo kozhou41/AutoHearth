@@ -72,5 +72,9 @@ class ConsumedActionStore:
         """
         self._keys.discard(key)
 
+    def clear(self) -> None:
+        """Reset all consumed action identities (e.g. after Rewind / RESET_GAME)."""
+        self._keys.clear()
+
 
 __all__ = ["ConsumedActionStore", "choice_option_identity", "consumed_key"]

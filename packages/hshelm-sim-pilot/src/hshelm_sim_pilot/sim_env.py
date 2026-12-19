@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import collections
 import math
+import os
 import subprocess
 import threading
 import time
@@ -41,6 +42,8 @@ def resolve_sim_host_paths(
     dotnet_dir = Path(__file__).resolve().parents[2] / "dotnet"
     csproj = dotnet_dir / "HsHelmSimHost.csproj"
     dll = dotnet_dir / "bin" / "Release" / "net10.0" / "HsHelmSimHost.dll"
+    if runtime := os.getenv("HSHELM_RUNTIME"):
+        dll = Path(runtime) / "simhost" / "HsHelmSimHost.dll"
     return csproj, dll, pilot_dir
 
 
@@ -51,6 +54,13 @@ def ensure_sim_host_built(
 ) -> DllGuardStatus:
     """Verify `HsHelmSimHost.dll` matches C# sources and build automatically if stale/missing."""
     csproj, dll, pilot_dir = resolve_sim_host_paths(hearthpilot_dir)
+    if os.getenv("HSHELM_RUNTIME"):
+        exists = dll.is_file()
+        return DllGuardStatus(
+            source_root=str(csproj.parent), dll_path=str(dll), source_fingerprint="",
+            recorded_fingerprint="", dll_exists=exists, is_stale=not exists, rebuilt=False,
+            rebuild_ok=exists, message="内置模拟器就绪" if exists else f"内置模拟器缺失 {dll}",
+        )
     return check_and_rebuild_dotnet_project(
         csproj_path=csproj,
         dll_path=dll,
@@ -104,7 +114,7 @@ class HearthstoneSimEnv(GameEnvPort):
 
         dotnet = resolve_dotnet_cli()
         if not dotnet:
-            raise RuntimeError("未找到 .NET 10 SDK (dotnet CLI)，无法启动真实 FasterStone 模拟器")
+            raise RuntimeError("未找到 .NET 10 运行时，无法启动真实 FasterStone 模拟器")
 
         decks_json = self._pilot_dir / "exp" / "standard-decks.json"
         cmd = [dotnet, str(self._dll)]

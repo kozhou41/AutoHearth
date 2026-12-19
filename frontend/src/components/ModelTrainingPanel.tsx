@@ -25,7 +25,6 @@ import {
 import type { MenuProps } from 'antd';
 import {
   ArrowLeft,
-  ArrowsClockwise,
   ArrowsLeftRight,
   Brain,
   ChartBar,
@@ -85,7 +84,6 @@ export type TrainingSubTab = 'train' | 'eval' | 'models';
 interface ModelTrainingPanelProps {
   subTab: TrainingSubTab;
   onChangeSubTab: (tab: TrainingSubTab) => void;
-  onOpenInitPage: () => void;
   onRefreshStatus: () => Promise<void>;
   onRefreshPilot: () => Promise<void>;
 }
@@ -171,7 +169,6 @@ function logTagColor(tag: string): string {
 export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
   subTab,
   onChangeSubTab,
-  onOpenInitPage,
   onRefreshStatus,
   onRefreshPilot,
 }) => {
@@ -181,6 +178,7 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
   // Overview data from backend
   const [loadingOverview, setLoadingOverview] = useState<boolean>(true);
   const [envOverview, setEnvOverview] = useState<TrainingEnvironmentOverview | null>(null);
+  const hw = envOverview?.hardware;
   const [builtinDecks, setBuiltinDecks] = useState<BuiltinDeckItem[]>([]);
   const [models, setModels] = useState<ManagedModelItem[]>([]);
   const [trainingJobs, setTrainingJobs] = useState<TrainingJobSummary[]>([]);
@@ -255,7 +253,9 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
   // ---------------- Tab 2: Paired Evaluation State ----------------
   const [beforeModelId, setBeforeModelId] = useState<string>('');
   const [afterModelId, setAfterModelId] = useState<string>('');
-  const [evalScope, setEvalScope] = useState<'run' | 'pool'>('run');
+  const [evalScope, setEvalScope] = useState<'run' | 'deck' | 'pool'>('run');
+  const [evalPrimaryDeck, setEvalPrimaryDeck] = useState<string>('');
+  const [evalCustomDeckCode, setEvalCustomDeckCode] = useState<string>('');
   const [evalGamesPerModel, setEvalGamesPerModel] = useState<number>(40);
   const [startingEval, setStartingEval] = useState<boolean>(false);
   const [stoppingEval, setStoppingEval] = useState<boolean>(false);
@@ -380,7 +380,13 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
     });
     if (ov.evaluation.status === 'running') {
       setEvalGamesPerModel(ov.evaluation.games_per_model);
-      setEvalScope(ov.evaluation.scope === 'run' ? 'run' : 'pool');
+      setEvalScope(
+        ov.evaluation.scope === 'run'
+          ? 'run'
+          : ov.evaluation.scope === 'deck'
+            ? 'deck'
+            : 'pool'
+      );
     }
   }, []);
 
@@ -651,7 +657,7 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
   const startDisabledReason = useMemo(() => {
     if (isTrainingRunning) return '训练正在进行中';
     if (isEvalRunning) return '当前正在执行效果评测，请等待评测完成';
-    if (!envReadyForMode) return '训练环境尚未准备就绪，请先点击上方「一键准备」';
+    if (!envReadyForMode) return '训练组件不可用，请检查所选引擎和模型';
     if (mode === 'online') {
       if (deckSource === 'custom' && !isPrimaryValidatedOk) {
         return '请先点击「校验卡组」验证主练自定义套牌';
@@ -770,18 +776,24 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (hw?.cuda_upgrade_recommended) {
+      void api.getTrainingCudaStatus().then(setCudaUpgrade).catch(() => {});
+    }
+  }, [hw?.cuda_upgrade_recommended]);
+
   const handleInstallCuda = async () => {
     if (startingCudaUpgrade || cudaUpgrade?.running) return;
     setStartingCudaUpgrade(true);
     try {
-      const res = await api.installTrainingCuda('tuna');
+      const res = await api.installTrainingCuda('official');
       if (!res.ok) {
         message.error(res.error || '启动 CUDA 安装失败');
         if (res.status) setCudaUpgrade(res.status);
         return;
       }
       if (res.status) setCudaUpgrade(res.status);
-      message.info('已开始后台安装 CUDA 12.4 版 PyTorch，请稍候…');
+      message.info('正在后台下载 CUDA 组件，可继续使用 CPU。');
     } catch (err) {
       message.error(err instanceof Error ? err.message : '请求 CUDA 安装失败');
     } finally {
@@ -800,7 +812,7 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
         if (!st.running) {
           window.clearInterval(timer);
           if (st.succeeded) {
-            message.success('CUDA 加速版 PyTorch 安装完成，已切换为 GPU 加速！');
+            message.success('CUDA 验证通过，重启应用后生效。');
             await fetchOverview();
             await onRefreshStatus();
           } else if (st.error) {
@@ -983,7 +995,12 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
         setCurveRunId(baseRunId);
       }
     }
-    setEvalScope(job.scope === 'run' ? 'run' : 'pool');
+    setEvalScope(
+      job.scope === 'run' ? 'run' : job.scope === 'deck' ? 'deck' : 'pool'
+    );
+    if (job.scope === 'deck' && job.primary_deck_label) {
+      setEvalPrimaryDeck(job.primary_deck_label);
+    }
     setEvalGamesPerModel(job.games_per_model || 40);
 
     if (evaluation?.report?.eval_id === job.eval_id) {
@@ -1015,7 +1032,12 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
         setCurveRunId(baseRunId);
       }
     }
-    setEvalScope(job.scope === 'run' ? 'run' : 'pool');
+    setEvalScope(
+      job.scope === 'run' ? 'run' : job.scope === 'deck' ? 'deck' : 'pool'
+    );
+    if (job.scope === 'deck' && job.primary_deck_label) {
+      setEvalPrimaryDeck(job.primary_deck_label);
+    }
     setEvalGamesPerModel(job.games_per_model || 40);
     setSelectedEvalReport(null);
     setEvalView('detail');
@@ -1079,9 +1101,17 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
 
   useEffect(() => {
     if (selectedAfterModelForEval && !selectedAfterModelForEval.has_run_backup && evalScope === 'run') {
-      setEvalScope('pool');
+      const matched = builtinDecks.find(
+        (d) => d.name === selectedAfterModelForEval.primary_deck_label
+      );
+      if (matched) {
+        setEvalScope('deck');
+        setEvalPrimaryDeck(matched.name);
+      } else {
+        setEvalScope('pool');
+      }
     }
-  }, [selectedAfterModelForEval, evalScope]);
+  }, [selectedAfterModelForEval, evalScope, builtinDecks]);
 
   const activeEvalReport: PairedEvaluationReport | null = useMemo(() => {
     return (
@@ -1091,10 +1121,14 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
           report?.after_model_id === afterModelId &&
           report.before_model_id === beforeModelId &&
           report.scope === evalScope &&
+          (evalScope !== 'deck' ||
+            Boolean(evalCustomDeckCode.trim()) ||
+            !evalPrimaryDeck ||
+            report.primary_deck_label === evalPrimaryDeck) &&
           report.games_per_model === evalGamesPerModel
       ) || null
     );
-  }, [selectedEvalReport, evaluation, afterModelId, beforeModelId, evalScope, evalGamesPerModel, selectedAfterModelForEval, curve]);
+  }, [selectedEvalReport, evaluation, afterModelId, beforeModelId, evalScope, evalPrimaryDeck, evalCustomDeckCode, evalGamesPerModel, selectedAfterModelForEval, curve]);
 
   const handleCurveComparison = (round: TrainingCurveRound, deep: boolean) => {
     if (!curve || !round.model_id) return;
@@ -1129,6 +1163,12 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
         after_model_id: afterModelId,
         scope: evalScope,
         games_per_model: evalGamesPerModel,
+        ...(evalScope === 'deck'
+          ? {
+              primary_deck: evalCustomDeckCode.trim() ? '' : evalPrimaryDeck,
+              custom_deck_code: evalCustomDeckCode.trim(),
+            }
+          : {}),
       });
       if (!res.ok || !res.evaluation) {
         message.error(res.error || '启动效果评测失败');
@@ -1172,7 +1212,12 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
   const handleInspectCurveReport = (report: PairedEvaluationReport) => {
     setBeforeModelId(report.before_model_id);
     setAfterModelId(report.after_model_id);
-    setEvalScope(report.scope === 'run' ? 'run' : 'pool');
+    setEvalScope(
+      report.scope === 'run' ? 'run' : report.scope === 'deck' ? 'deck' : 'pool'
+    );
+    if (report.scope === 'deck' && report.primary_deck_label) {
+      setEvalPrimaryDeck(report.primary_deck_label);
+    }
     setEvalGamesPerModel(report.games_per_model);
     setSelectedEvalReport(report);
     setEvaluation((prev) =>
@@ -1262,7 +1307,8 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
         return;
       }
       if (res.models) setModels(res.models);
-      message.success(`已设为当前实战推理模型：${res.active_model?.display_name || ''}`);
+      const deckSuffix = res.synced_deck_name ? `（已自动联动套牌「${res.synced_deck_name}」）` : '';
+      message.success(`已设为当前实战推理模型：${res.active_model?.display_name || ''}${deckSuffix}`);
       await onRefreshStatus();
       await onRefreshPilot();
     } catch (err) {
@@ -1385,7 +1431,6 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
   };
 
   // Helpers for UI displays
-  const hw = envOverview?.hardware;
   const latestTrainedModel = useMemo(
     () => models.find((m) => m.source !== 'official') || null,
     [models]
@@ -1495,109 +1540,44 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
         </div>
       </div>
 
-      {/* Environment Readiness Banner */}
-      {envOverview && (() => {
-        const needsCudaUpgrade = Boolean(envReadyForMode && hw?.cuda_upgrade_recommended);
-        const bannerMissing = !envReadyForMode || needsCudaUpgrade;
-        return (
-          <>
-            <div className={`hs-env-banner ${bannerMissing ? 'is-missing' : 'is-ready'}`}>
-              <Space size={10} wrap>
-                {!bannerMissing ? (
-                  <CheckCircle size={18} weight="fill" style={{ color: 'var(--hs-emerald)' }} />
-                ) : (
-                  <Warning size={18} weight="fill" style={{ color: '#f59e0b' }} />
-                )}
-                <Text strong style={{ fontSize: 13 }}>
-                  {!envReadyForMode
-                    ? '训练环境缺少必需组件'
-                    : needsCudaUpgrade
-                      ? `检测到 NVIDIA 显卡（${hw?.nvidia_gpu_name || 'NVIDIA GPU'}），当前为 CPU 版 PyTorch`
-                      : '训练环境已就绪'}
-                </Text>
-                <Text type="secondary" style={{ fontSize: 12.5 }}>
-                  {!envReadyForMode
-                    ? `待安装：${envOverview.missing_labels.join('、')}`
-                    : needsCudaUpgrade
-                      ? '升级至 CUDA 版 PyTorch 后可大幅提升本地自对弈训练速度'
-                      : envOverview.summary}
-                </Text>
-              </Space>
-
-              {!envReadyForMode ? (
-                <Button
-                  type="primary"
-                  size="small"
-                  icon={<Lightning size={14} weight="fill" />}
-                  onClick={onOpenInitPage}
-                  style={{ borderRadius: 8, fontWeight: 600 }}
-                >
-                  一键准备
-                </Button>
-              ) : needsCudaUpgrade ? (
-                <Space size={8}>
-                  <Button
-                    type="primary"
-                    size="small"
-                    icon={<Lightning size={14} weight="fill" />}
-                    loading={startingCudaUpgrade || Boolean(cudaUpgrade?.running)}
-                    onClick={() => void handleInstallCuda()}
-                    style={{ borderRadius: 8, fontWeight: 600 }}
-                  >
-                    {cudaUpgrade?.running ? '正在安装 CUDA 加速…' : '一键安装 CUDA 加速'}
-                  </Button>
-                  <Button
-                    type="text"
-                    size="small"
-                    icon={<ArrowsClockwise size={13} />}
-                    loading={loadingOverview}
-                    onClick={() => void fetchOverview()}
-                  >
-                    刷新状态
-                  </Button>
-                </Space>
-              ) : (
-                <Button
-                  type="text"
-                  size="small"
-                  icon={<ArrowsClockwise size={13} />}
-                  loading={loadingOverview}
-                  onClick={() => void fetchOverview()}
-                >
-                  刷新状态
-                </Button>
-              )}
-            </div>
-
-            {cudaUpgrade && (cudaUpgrade.running || cudaUpgrade.logs.length > 0 || cudaUpgrade.error) && (needsCudaUpgrade || cudaUpgrade.running) && (
-              <div
-                style={{
-                  marginTop: 8,
-                  padding: '10px 12px',
-                  borderRadius: 10,
-                  background: '#0f172a',
-                  color: '#e2e8f0',
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-                  fontSize: 12,
-                  lineHeight: 1.5,
-                  maxHeight: 180,
-                  overflowY: 'auto',
-                }}
-              >
-                {cudaUpgrade.logs.length > 0 ? (
-                  cudaUpgrade.logs.slice(-40).map((line, idx) => (
-                    <div key={idx} style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-                      {line}
-                    </div>
-                  ))
-                ) : (
-                  <div>正在准备安装 CUDA 版 PyTorch…</div>
-                )}
-              </div>
+      {envOverview && !envReadyForMode ? (
+        <div className="hs-env-banner is-missing">
+          <Space size={10} wrap>
+            <Warning size={18} weight="fill" style={{ color: '#f59e0b' }} />
+            <Text strong>训练组件不可用</Text>
+            <Text type="secondary">请检查{envOverview.missing_labels.join('、')}</Text>
+          </Space>
+          <Button size="small" loading={loadingOverview} onClick={() => void fetchOverview()}>
+            刷新状态
+          </Button>
+        </div>
+      ) : hw?.cuda_upgrade_recommended ? (
+        <div className="hs-env-banner is-ready">
+          <Space size={10} wrap>
+            <Lightning size={18} weight="fill" style={{ color: 'var(--hs-accent)' }} />
+            <Text strong>{hw.nvidia_gpu_name || 'NVIDIA GPU'}</Text>
+            {cudaUpgrade?.succeeded ? (
+              <Text type="success">CUDA 已就绪，重启应用后生效</Text>
+            ) : (
+              <Text type={cudaUpgrade?.error ? 'warning' : 'secondary'}>
+                {cudaUpgrade?.error || (cudaUpgrade?.running
+                  ? '正在下载并验证 CUDA 组件，期间可继续使用 CPU。'
+                  : '当前使用 CPU。可选下载 CUDA 加速组件，需要兼容的 NVIDIA 驱动。')}
+              </Text>
             )}
-          </>
-        );
-      })()}
+          </Space>
+          {!cudaUpgrade?.succeeded && (
+            <Button
+              type="primary"
+              size="small"
+              loading={startingCudaUpgrade || Boolean(cudaUpgrade?.running)}
+              onClick={() => void handleInstallCuda()}
+            >
+              {cudaUpgrade?.running ? '正在安装 CUDA 加速…' : cudaUpgrade?.error ? '重试安装' : '安装 CUDA 加速'}
+            </Button>
+          )}
+        </div>
+      ) : null}
 
       {/* ==================== SUB-TAB 1: 训练 ==================== */}
       {subTab === 'train' && trainView === 'list' && (
@@ -2918,20 +2898,58 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
                       block
                       disabled={isEvalRunning}
                       value={evalScope}
-                      onChange={(v) => setEvalScope(v as 'run' | 'pool')}
+                      onChange={(v) => {
+                        const next = v as 'run' | 'deck' | 'pool';
+                        setEvalScope(next);
+                        if (next === 'deck' && !evalPrimaryDeck && builtinDecks.length > 0) {
+                          const matched = builtinDecks.find(
+                            (d) => d.name === selectedAfterModelForEval?.primary_deck_label
+                          );
+                          setEvalPrimaryDeck(matched?.name || builtinDecks[0].name);
+                        }
+                      }}
                       options={[
                         {
-                          label: '沿用训练卡组与对手',
+                          label: '沿用训练卡组',
                           value: 'run',
                           disabled: !selectedAfterModelForEval?.has_run_backup,
                         },
                         {
-                          label: '从内置卡组池抽样',
+                          label: '指定单卡组',
+                          value: 'deck',
+                        },
+                        {
+                          label: '52 套全池',
                           value: 'pool',
                         },
                       ]}
                     />
                   </div>
+                  {evalScope === 'deck' && (
+                    <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <Select
+                        showSearch
+                        optionFilterProp="label"
+                        style={{ width: '100%' }}
+                        disabled={isEvalRunning || Boolean(evalCustomDeckCode.trim())}
+                        placeholder="选择要定向评测的单一标准卡组（例如：主厨德）"
+                        value={evalPrimaryDeck || undefined}
+                        onChange={setEvalPrimaryDeck}
+                        options={builtinDecks.map((d) => ({
+                          value: d.name,
+                          label: `${d.name}${d.hero_class_zh ? ` (${d.hero_class_zh})` : ''}`,
+                        }))}
+                      />
+                      <Input
+                        size="small"
+                        allowClear
+                        disabled={isEvalRunning}
+                        placeholder="或粘贴自定义 30 张套牌码（留空则测上方选中的内置卡组）"
+                        value={evalCustomDeckCode}
+                        onChange={(e) => setEvalCustomDeckCode(e.target.value)}
+                      />
+                    </div>
+                  )}
                   <div
                     style={{
                       marginTop: 8,
@@ -2944,11 +2962,15 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
                     }}
                   >
                     <div>
-                      主练卡组：
+                      主测卡组：
                       <strong>
                         {evalScope === 'run' && selectedAfterModelForEval?.primary_deck_label
                           ? selectedAfterModelForEval.primary_deck_label
-                          : '内置 52 套标准卡组抽样'}
+                          : evalScope === 'deck'
+                            ? evalCustomDeckCode.trim()
+                              ? '自定义粘贴套牌'
+                              : evalPrimaryDeck || '请在上方选择要定向评测的卡组'
+                            : '内置 52 套标准卡组抽样'}
                       </strong>
                     </div>
                     <div style={{ marginTop: 3 }}>
@@ -2956,7 +2978,9 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
                       <strong>
                         {evalScope === 'run' && selectedAfterModelForEval?.opponent_label
                           ? selectedAfterModelForEval.opponent_label
-                          : '内置 52 套标准卡组抽样'}
+                          : evalScope === 'deck'
+                            ? `内置 ${builtinDecks.length || 52} 套标准卡组池`
+                            : '内置 52 套标准卡组抽样'}
                       </strong>
                     </div>
                   </div>
@@ -2993,6 +3017,7 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
                         !beforeModelAvailable ||
                         !afterModelId ||
                         beforeModelId === afterModelId ||
+                        (evalScope === 'deck' && !evalPrimaryDeck && !evalCustomDeckCode.trim()) ||
                         isTrainingRunning ||
                         !envOverview?.online_ready
                       }
@@ -3648,7 +3673,19 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
                                 }
                                 setAfterModelId(selectedManagedModel.id);
                                 if (selectedManagedModel.has_run_backup) setCurveRunId(selectedManagedModel.id);
-                                setEvalScope(selectedManagedModel.eval_report?.scope === 'run' ? 'run' : 'pool');
+                                setEvalScope(
+                                  selectedManagedModel.eval_report?.scope === 'run'
+                                    ? 'run'
+                                    : selectedManagedModel.eval_report?.scope === 'deck'
+                                      ? 'deck'
+                                      : 'pool'
+                                );
+                                if (
+                                  selectedManagedModel.eval_report?.scope === 'deck' &&
+                                  selectedManagedModel.eval_report?.primary_deck_label
+                                ) {
+                                  setEvalPrimaryDeck(selectedManagedModel.eval_report.primary_deck_label);
+                                }
                                 setEvalGamesPerModel(selectedManagedModel.eval_report?.games_per_model || 40);
                                 setSelectedEvalReport(selectedManagedModel.eval_report || null);
                                 setEvalView('detail');
@@ -3661,7 +3698,7 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
                         ) : (
                           <Space size={8}>
                             <Text type="secondary">尚未执行配对评测</Text>
-                            {selectedManagedModel.source !== 'official' && (
+                            {!selectedManagedModel.recommended && (
                               <Button
                                 size="small"
                                 type="link"
@@ -3677,9 +3714,18 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
                                   }
                                   setAfterModelId(selectedManagedModel.id);
                                   if (selectedManagedModel.has_run_backup) setCurveRunId(selectedManagedModel.id);
-                                  setEvalScope(
-                                    selectedManagedModel.has_run_backup ? 'run' : 'pool'
+                                  const matchedBuiltin = builtinDecks.find(
+                                    (d) => d.name === selectedManagedModel.primary_deck_label
                                   );
+                                  if (selectedManagedModel.has_run_backup) {
+                                    setEvalScope('run');
+                                  } else if (matchedBuiltin) {
+                                    setEvalScope('deck');
+                                    setEvalPrimaryDeck(matchedBuiltin.name);
+                                    setEvalCustomDeckCode('');
+                                  } else {
+                                    setEvalScope('pool');
+                                  }
                                   setSelectedEvalReport(null);
                                   setEvalView('detail');
                                   onChangeSubTab('eval');

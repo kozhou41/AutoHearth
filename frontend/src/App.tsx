@@ -74,17 +74,15 @@ function InnerShell({
   const [status, setStatus] = useState<StatusSnapshot | null>(null);
   const [pilotInfo, setPilotInfo] = useState<HearthPilotEndpointInfo | null>(null);
   const [connected, setConnected] = useState<boolean>(true);
-  const [showInitPage, setShowInitPage] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return window.location.hash.includes('setup=1') || window.location.hash.includes('init=1');
-  });
+  const [showInitPage, setShowInitPage] = useState(() =>
+    detectHostPlatform() === 'darwin' && window.location.hash.includes('permissions=1')
+  );
   const followingMatch = Boolean(status?.running || status?.advising || status?.phase === 'waiting');
   const { lines: logs, clear: clearLogs } = useLogTail(
     api.getLogs, followingMatch || (activeTab === 'cockpit' && !showInitPage), followingMatch ? 500 : 1000, 700,
   );
   const statusRequest = useRef(0);
   const serverThemeSyncedRef = useRef<boolean>(false);
-  const startupGateCheckedRef = useRef<boolean>(false);
 
   const isElectron = useMemo(() => {
     if (typeof window === 'undefined') return false;
@@ -179,65 +177,19 @@ function InnerShell({
       }
     };
     window.addEventListener('hs-emergency-cancel', onMenuCancel);
-    window.addEventListener('hs-open-setup', onOpenSetup);
+    window.addEventListener('hs-open-permissions', onOpenSetup);
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('hs-emergency-cancel', onMenuCancel);
-      window.removeEventListener('hs-open-setup', onOpenSetup);
+      window.removeEventListener('hs-open-permissions', onOpenSetup);
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [handleEmergencyCancel, isElectron]);
 
-  // Startup initialization check: inspect OS permissions (Accessibility & Screen Recording)
-  // AND runtime dependencies once on initial mount.
-  useEffect(() => {
-    if (startupGateCheckedRef.current || showInitPage || trainingLaunch) return;
-    let cancelled = false;
-    const isMac = hostPlatform === 'darwin';
-    (async () => {
-      let depsOk = false;
-      let permsOk = !isMac;
-
-      if (isMac && window.hsDesktop?.checkMacPermissions) {
-        try {
-          const p = await window.hsDesktop.checkMacPermissions();
-          permsOk = Boolean(p.accessibility && p.screen);
-        } catch {
-          permsOk = false;
-        }
-      }
-
-      try {
-        const st = await api.getEnvStatus();
-        depsOk = Boolean(st.ready);
-        if (isMac && !window.hsDesktop?.checkMacPermissions) {
-          permsOk =
-            !st.permissions ||
-            (Boolean(st.permissions.accessibility) && Boolean(st.permissions.screen));
-        }
-      } catch {
-        if (window.hsDesktop?.probeEnv) {
-          try {
-            const ipcSt = await window.hsDesktop.probeEnv();
-            depsOk = Boolean(ipcSt?.ready);
-          } catch {
-            depsOk = false;
-          }
-        }
-      }
-
-      if (!cancelled) {
-        startupGateCheckedRef.current = true;
-        if (!depsOk || !permsOk) setShowInitPage(true);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [hostPlatform, showInitPage, trainingLaunch]);
-
   const finishSetup = useCallback((trainingOnly: boolean) => {
-    startupGateCheckedRef.current = true;
+    if (window.location.hash.includes('permissions=1')) {
+      window.history.replaceState(null, '', window.location.href.split('#')[0]);
+    }
     if (trainingOnly) setActiveTab('training');
     setShowInitPage(false);
     void fetchStatus();
@@ -349,7 +301,7 @@ function InnerShell({
                   }}
                 />
                 {showInitPage
-                  ? '新手引导'
+                  ? '系统授权'
                   : !connected
                     ? '连接后端中…'
                     : status?.advising
@@ -363,13 +315,6 @@ function InnerShell({
             </div>
           </div>
         </div>
-
-        {/* Center Pill (only shown during dedicated InitializationPage; primary nav lives in left sidebar) */}
-        {showInitPage && (
-          <Tag bordered={false} color="processing" style={{ margin: 0, borderRadius: 999, paddingInline: 12 }}>
-            新手引导 · 授权与环境配置
-          </Tag>
-        )}
 
         {/* Right: Light / Dark / System Theme Switcher + Global Emergency Stop */}
         <Space size={10} className="hs-no-drag">
@@ -512,7 +457,6 @@ function InnerShell({
           <main className="hs-main-container" style={{ width: '100%' }}>
             {showInitPage ? (
               <InitializationPage
-                startInTrainingMode={activeTab === 'training'}
                 onComplete={finishSetup}
               />
             ) : (
@@ -527,10 +471,13 @@ function InnerShell({
                     onRefreshStatus={fetchStatus}
                     onRefreshPilot={fetchPilot}
                     onClearLocalLogs={clearLogs}
-                    onOpenInitPage={() => setShowInitPage(true)}
+                    onOpenInitPage={hostPlatform === 'darwin' ? () => setShowInitPage(true) : undefined}
                     onOpenModelManager={() => {
                       setTrainingSubTab('models');
                       setActiveTab('training');
+                    }}
+                    onOpenEngineManager={() => {
+                      setActiveTab('system');
                     }}
                   />
                 )}
@@ -538,7 +485,6 @@ function InnerShell({
                   <ModelTrainingPanel
                     subTab={trainingSubTab}
                     onChangeSubTab={setTrainingSubTab}
-                    onOpenInitPage={() => setShowInitPage(true)}
                     onRefreshStatus={fetchStatus}
                     onRefreshPilot={fetchPilot}
                   />
@@ -675,7 +621,7 @@ export const App: React.FC = () => {
       window.hsDesktop?.notifyThemeChanged?.(nextDark);
       if (syncServer) {
         void api.saveThemeMode(next).catch(() => {
-          // offline setup mode before :8765 starts; Electron already persisted to ui-preferences.json & ui_config.json
+          // Engine unavailable. Electron already persisted to ui-preferences.json & ui_config.json
         });
       }
     },

@@ -418,6 +418,7 @@ class GameAction:
         target: Optional[EntityRef] = None,
         board_position: Optional[int] = None,
         choose_one_index: Optional[int] = None,
+        choice_card_id: str = "",
         label: str = "",
     ) -> "GameAction":
         return cls(
@@ -428,6 +429,7 @@ class GameAction:
             target=target,
             board_position=board_position,
             choose_one_index=choose_one_index,
+            choice_card_id=choice_card_id,
             label=label,
         )
 
@@ -448,6 +450,7 @@ class GameAction:
         source: Optional[EntityRef] = None,
         target: Optional[EntityRef] = None,
         choose_one_index: Optional[int] = None,
+        choice_card_id: str = "",
         label: str = "",
     ) -> "GameAction":
         return cls(
@@ -455,6 +458,7 @@ class GameAction:
             source=source or EntityRef(zone="OWN_HERO_POWER", slot=0),
             target=target,
             choose_one_index=choose_one_index,
+            choice_card_id=choice_card_id,
             label=label,
         )
 

@@ -15,9 +15,9 @@ env:
 
 jobs:
   test-macos:
-    name: Python Unit Tests & WebUI Build (macOS arm64)
+    name: Tests & bundled desktop smoke (macOS arm64)
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 35
 
     steps:
       - name: Checkout repository
@@ -34,6 +34,10 @@ jobs:
           enable-cache: true
           python-version: "3.12"
 
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
       - name: Sync Python dependencies & run pytest
         run: |
           uv sync --frozen
@@ -44,7 +48,7 @@ jobs:
         with:
           version: 8
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -54,15 +58,15 @@ jobs:
           pnpm --dir frontend install --frozen-lockfile
           pnpm --dir desktop install --frozen-lockfile
 
-      - name: Build React WebUI & run overlay tests
+      - name: Test WebUI and run the bundled engine
         run: |
           make test-fe
-          make web
+          pnpm --dir desktop run pack:mac
 
   test-windows:
-    name: Python Tests & WebUI Build (Windows x64)
+    name: Tests & bundled desktop smoke (Windows x64)
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -87,5 +91,7 @@ jobs:
         with:
           node-version: "22"
       - run: pnpm --dir frontend install --frozen-lockfile
-      - run: node --experimental-strip-types --test frontend/tests/matchOverlay.test.mjs frontend/tests/windowsBootstrap.test.mjs frontend/tests/hearthstoneArt.test.mjs frontend/tests/rpcBridge.test.mjs frontend/tests/renderGuard.test.mjs
-      - run: pnpm --dir frontend run build
+      - run: pnpm --dir desktop install --frozen-lockfile
+      - run: node --experimental-strip-types --test frontend/tests/matchOverlay.test.mjs frontend/tests/windowsBootstrap.test.mjs frontend/tests/hearthstoneArt.test.mjs frontend/tests/rpcBridge.test.mjs frontend/tests/renderGuard.test.mjs frontend/tests/bundledRuntime.test.mjs
+      - name: Build WebUI and run the bundled engine including PaddleOCR
+        run: pnpm --dir desktop run pack:win

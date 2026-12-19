@@ -1488,3 +1488,37 @@ body,
   font-size: 12.5px;
   color: var(--hs-text-secondary);
 }
+
+.hs-permissions {
+  max-width: 660px;
+  margin: clamp(24px, 9vh, 108px) auto 32px;
+  text-align: center;
+}
+
+.hs-permissions h2.ant-typography {
+  margin: 12px 0 6px;
+  font-size: 24px;
+}
+
+.hs-permission-list {
+  margin: 28px 0 16px;
+  padding: 0 24px;
+  border: 1px solid var(--hs-shell-ring);
+  border-radius: 16px;
+  background: var(--hs-card-bg);
+  box-shadow: var(--hs-card-shadow);
+}
+
+.hs-permission-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 16px;
+  align-items: center;
+  text-align: left;
+  padding: 22px 0;
+  font-size: 13px;
+}
+
+.hs-permission-row + .hs-permission-row {
+  border-top: 1px solid var(--hs-shell-ring);
+}

@@ -102,7 +102,7 @@ def test_install_windows_cuda_torch_uses_cu124_index(monkeypatch, tmp_path):
     assert "--extra-index-url" not in cmds[0]
 
 
-def test_run_bootstrap_install_unpacks_five_tuple_and_upgrades_cuda(monkeypatch, tmp_path):
+def test_run_bootstrap_install_never_upgrades_cuda_automatically(monkeypatch, tmp_path):
     monkeypatch.setattr(env_bootstrap, "IS_WIN", True)
     monkeypatch.setattr(env_bootstrap, "_install_uv_if_missing", lambda **kw: "uv.exe")
     monkeypatch.setattr(env_bootstrap, "find_venv_python", lambda root: tmp_path / ".venv" / "Scripts" / "python.exe")
@@ -125,4 +125,4 @@ def test_run_bootstrap_install_unpacks_five_tuple_and_upgrades_cuda(monkeypatch,
 
     res = env_bootstrap.run_bootstrap_install(project_root=tmp_path, include_pilot=True, emit=lambda _: None)
     assert res["pilot_ready"] is True
-    assert cuda_called == [True]
+    assert cuda_called == []

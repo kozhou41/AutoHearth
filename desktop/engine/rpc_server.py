@@ -38,6 +38,10 @@ for _cand in (
     if _cand.is_dir() and _s not in sys.path:
         sys.path.insert(0, _s)
 
+if os.name == "nt" and os.getenv("HSHELM_RUNTIME"):
+    from cuda_runtime import activate
+    activate(_REPO_ROOT)
+
 from hshelm_operator.perception import hs_logging, version
 
 from engine import automation, plugins, resident, schedule, settings, state, system, training
@@ -103,6 +107,8 @@ def dispatch_request(
                 return {"ok": True, "restart": state.restart_snapshot()}, 200
             if path == "/api/hearthpilot":
                 return settings.api_hearthpilot_status(), 200
+            if path == "/api/hearthpilot/engines":
+                return settings.api_custom_pilots_list(), 200
             if path == "/api/env/status":
                 return system.api_env_status(), 200
             if path == "/api/plugins":
@@ -139,6 +145,8 @@ def dispatch_request(
         if verb == "DELETE":
             if path == "/api/models":
                 return training.api_models_delete(_q_first(q, "id") or str(payload.get("id") or ""))
+            if path == "/api/hearthpilot/engines":
+                return settings.api_custom_pilots_delete(_q_first(q, "id") or str(payload.get("id") or ""))
             return {"ok": False, "error": f"未知接口: DELETE {path}"}, 404
 
         if verb == "POST":
@@ -178,6 +186,14 @@ def dispatch_request(
                 return settings.api_save_delays(payload), 200
             if path == "/api/hearthpilot":
                 return settings.api_save_hearthpilot(payload), 200
+            if path == "/api/hearthpilot/engines/import_zip":
+                return settings.api_custom_pilots_import_zip(payload)
+            if path == "/api/hearthpilot/engines/clone_git":
+                return settings.api_custom_pilots_clone_git(payload)
+            if path == "/api/hearthpilot/engines/build":
+                return settings.api_custom_pilots_build(payload)
+            if path == "/api/hearthpilot/engines/activate":
+                return settings.api_custom_pilots_activate(payload)
             if path == "/api/strategy":
                 return settings.api_save_strategy(payload), 200
             if path == "/api/theme":

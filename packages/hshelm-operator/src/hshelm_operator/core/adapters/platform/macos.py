@@ -14,10 +14,12 @@ Consolidates all proven macOS/Unity solutions from `learnerLj-AutoHS`:
 
 from __future__ import annotations
 
+import plistlib
 import sys
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 import cv2
@@ -200,14 +202,186 @@ def get_battlenet_window_id() -> int:
     return win.window_id if win is not None else 0
 
 
+_UNITY_HEARTHSTONE_PLIST = (
+    Path.home() / "Library" / "Preferences" / "unity.Blizzard Entertainment.Hearthstone.plist"
+)
+_UNITY_PLIST_CACHE: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
+# Cache key: (window_id, left, top, client_w, client_h) -> (monotonic_ts, ttl, insets)
+_LETTERBOX_INSET_CACHE: dict[
+    tuple[int, int, int, int, int], tuple[float, float, tuple[float, float, float, float]]
+] = {}
+
+
+def clear_letterbox_cache() -> None:
+    """Clear cached macOS active-viewport letterbox measurements (for tests/resets)."""
+    _LETTERBOX_INSET_CACHE.clear()
+    _UNITY_PLIST_CACHE.clear()
+
+
+def _detect_letterbox_insets_from_image(
+    image_bgr: Optional[np.ndarray],
+    *,
+    client_w: float,
+    client_h: float,
+) -> Optional[tuple[float, float, float, float]]:
+    """Measure symmetric pure-black Metal/Unity letterbox/pillarbox bars in logical points.
+
+    Returns `(left_inset, top_inset, right_inset, bottom_inset)` or `None` if the frame
+    is blank / mid-fade / too dark to trust.
+    """
+    if image_bgr is None or image_bgr.size == 0 or image_bgr.ndim < 3:
+        return None
+    h, w = image_bgr.shape[:2]
+    if h < 32 or w < 32 or client_w <= 0 or client_h <= 0:
+        return None
+
+    row_max = image_bgr.max(axis=(1, 2))
+    if int(row_max.max()) < 24:
+        return None
+    col_max = image_bgr.max(axis=(0, 2))
+
+    nonblack_y = np.where(row_max > 10)[0]
+    nonblack_x = np.where(col_max > 10)[0]
+    if nonblack_y.size == 0 or nonblack_x.size == 0:
+        return None
+
+    top_px = int(nonblack_y[0])
+    bot_px = int(h - 1 - nonblack_y[-1])
+    left_px = int(nonblack_x[0])
+    right_px = int(w - 1 - nonblack_x[-1])
+
+    if (h - top_px - bot_px) < h * 0.50 or (w - left_px - right_px) < w * 0.50:
+        return None
+
+    v_tol = max(4, int(round(h * 0.015)))
+    if top_px >= 4 and bot_px >= 4 and abs(top_px - bot_px) <= v_tol:
+        v_bar = ((top_px + bot_px) * 0.5) * (float(client_h) / float(h))
+        top_inset = bot_inset = v_bar
+    else:
+        top_inset = bot_inset = 0.0
+
+    h_tol = max(4, int(round(w * 0.015)))
+    if left_px >= 4 and right_px >= 4 and abs(left_px - right_px) <= h_tol:
+        h_bar = ((left_px + right_px) * 0.5) * (float(client_w) / float(w))
+        left_inset = right_inset = h_bar
+    else:
+        left_inset = right_inset = 0.0
+
+    return (left_inset, top_inset, right_inset, bot_inset)
+
+
+def _estimate_unity_fullscreen_insets(
+    client_w: float,
+    client_h: float,
+    *,
+    plist_path: Optional[Path] = None,
+) -> Optional[tuple[float, float, float, float]]:
+    """Fallback letterbox estimate from Unity's macOS fullscreen resolution preference plist."""
+    if client_w <= 0 or client_h <= 0:
+        return None
+    path = plist_path or _UNITY_HEARTHSTONE_PLIST
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    sig = (int(st.st_mtime_ns), int(st.st_size))
+    cache_key = str(path)
+    cached = _UNITY_PLIST_CACHE.get(cache_key)
+    if cached is not None and cached[0] == sig:
+        pl = cached[1]
+    else:
+        try:
+            with path.open("rb") as fh:
+                loaded = plistlib.load(fh)
+            pl = loaded if isinstance(loaded, dict) else {}
+        except Exception:
+            return None
+        _UNITY_PLIST_CACHE[cache_key] = (sig, pl)
+
+    fs_mode = pl.get("Screenmanager Fullscreen mode")
+    if fs_mode not in (0, 1):
+        return None
+    try:
+        res_w = float(pl.get("Screenmanager Resolution Width") or 0.0)
+        res_h = float(pl.get("Screenmanager Resolution Height") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if res_w < 320.0 or res_h < 240.0:
+        return None
+
+    res_aspect = res_w / res_h
+    win_aspect = float(client_w) / float(client_h)
+    if abs(res_aspect - win_aspect) <= 0.015:
+        return (0.0, 0.0, 0.0, 0.0)
+    if res_aspect > win_aspect:
+        active_h = float(client_w) / res_aspect
+        v_bar = max(0.0, (float(client_h) - active_h) * 0.5)
+        return (0.0, v_bar, 0.0, v_bar)
+    active_w = float(client_h) * res_aspect
+    h_bar = max(0.0, (float(client_w) - active_w) * 0.5)
+    return (h_bar, 0.0, h_bar, 0.0)
+
+
+def _resolve_active_viewport_insets(
+    win: MacWindowInfo,
+    tb: float,
+    client_w: float,
+    client_h: float,
+) -> tuple[float, float, float, float]:
+    """Resolve symmetric black-bar insets inside the macOS window client area."""
+    if tb > 0.0:
+        return (0.0, 0.0, 0.0, 0.0)
+    key = (
+        int(win.window_id),
+        int(round(win.left)),
+        int(round(win.top)),
+        int(round(client_w)),
+        int(round(client_h)),
+    )
+    now = time.monotonic()
+    cached = _LETTERBOX_INSET_CACHE.get(key)
+    if cached is not None and (now - cached[0]) < cached[1]:
+        return cached[2]
+
+    insets: Optional[tuple[float, float, float, float]] = None
+    ttl = 1.5
+    if is_macos() and win.window_id > 0:
+        img = _capture_cg_window_rect_bgr(
+            win.window_id,
+            int(round(win.left)),
+            int(round(win.top + tb)),
+            int(round(client_w)),
+            int(round(client_h)),
+        )
+        if img is not None:
+            insets = _detect_letterbox_insets_from_image(img, client_w=client_w, client_h=client_h)
+            if insets is not None:
+                ttl = 5.0
+            elif cached is not None:
+                # Momentary black fade/loading screen: keep last confirmed geometry.
+                _LETTERBOX_INSET_CACHE[key] = (now, 1.0, cached[2])
+                return cached[2]
+
+    if insets is None:
+        est = _estimate_unity_fullscreen_insets(client_w, client_h)
+        if est is not None:
+            insets = est
+            ttl = 2.0
+        else:
+            insets = (0.0, 0.0, 0.0, 0.0)
+
+    _LETTERBOX_INSET_CACHE[key] = (now, ttl, insets)
+    return insets
+
+
 def get_letterbox_client_geometry(window_id: int) -> Optional[tuple[tuple[int, int, int, int], tuple[int, int]]]:
     """Return `((0, 0, board_w, board_h), (origin_x, origin_y))` in logical screen points.
 
-    Unity Hearthstone renders using **height-fit** scaling across 4:3, 16:10, 16:9, and 21:9
-    displays: the 1080p vertical axis always fills `client_h` (`rate = client_h / 1080.0`),
-    and the 1920-wide logical canvas is horizontally centered (cropping outer decorative table
-    margins on 16:10/4:3 where `origin_x < win.left`, or padding margins on 21:9 ultrawide).
-    Only ultra-narrow windows below 4:3 fall back to width-fit (`client_w / 1440.0`).
+    First trims any symmetric pure-black Metal/Unity letterbox or pillarbox bars inside the
+    fullscreen window (e.g. a 16:9 `3024x1718` render target centered inside a 16:10 `1512x949`
+    MacBook Pro window leaves ~45pt black bars at top and bottom). Then applies Unity
+    Hearthstone's height-fit scaling (`rate = min(active_h / 1080.0, active_w / 1440.0)`) on the
+    active viewport so both letterboxed 16:9 AND native 16:10 / 4:3 / 21:9 map accurately.
     """
     win = find_window_by_id(window_id) or find_hearthstone_window()
     if win is None:
@@ -215,11 +389,16 @@ def get_letterbox_client_geometry(window_id: int) -> Optional[tuple[tuple[int, i
     tb = _estimate_titlebar_height(win.left, win.top, win.width, win.height)
     client_w = max(1.0, win.width)
     client_h = max(1.0, win.height - tb)
-    rate = min(client_h / 1080.0, client_w / 1440.0)
+    inset_l, inset_t, inset_r, inset_b = _resolve_active_viewport_insets(win, tb, client_w, client_h)
+    active_l = win.left + inset_l
+    active_t = win.top + tb + inset_t
+    active_w = max(1.0, client_w - inset_l - inset_r)
+    active_h = max(1.0, client_h - inset_t - inset_b)
+    rate = min(active_h / 1080.0, active_w / 1440.0)
     board_w = max(1, int(round(1920.0 * rate)))
     board_h = max(1, int(round(1080.0 * rate)))
-    origin_x = int(round(win.left + (client_w - board_w) * 0.5))
-    origin_y = int(round(win.top + tb + (client_h - board_h) * 0.5))
+    origin_x = int(round(active_l + (active_w - board_w) * 0.5))
+    origin_y = int(round(active_t + (active_h - board_h) * 0.5))
     return (0, 0, board_w, board_h), (origin_x, origin_y)
 
 

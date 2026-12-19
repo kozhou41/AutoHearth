@@ -16,6 +16,7 @@ const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
 const { spawn, execFileSync } = require('child_process');
+const { bundledRuntime, startupView } = require('./bundled-runtime.cjs');
 const { RpcBridge } = require('./rpc-bridge.cjs');
 const {
   shouldDisableHardwareAcceleration,
@@ -271,20 +272,11 @@ async function loadCockpitView(projectRoot, hash = '') {
   await mainWindow.loadFile(indexHtml, hash ? { hash } : undefined);
 }
 
-async function openReactSetupView(projectRoot, autoStart = false) {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  const currentUrl = mainWindow.webContents.getURL() || '';
-  if (!autoStart && currentUrl.includes('index.html')) {
-    try {
-      await mainWindow.webContents.executeJavaScript(
-        "window.dispatchEvent(new Event('hs-open-setup'));"
-      );
-      return;
-    } catch {
-      // fallback to loadFile below
-    }
-  }
-  await loadCockpitView(projectRoot, autoStart ? 'setup=1&auto=1' : 'setup=1');
+async function showMacPermissions() {
+  if (!IS_MAC || !mainWindow || mainWindow.isDestroyed()) return;
+  await mainWindow.webContents.executeJavaScript(
+    "window.dispatchEvent(new Event('hs-open-permissions'));"
+  );
 }
 
 function migrateLegacyWorkspaceUserData(targetDir, seedPilotRel) {
@@ -371,9 +363,18 @@ function ensureSeededRuntimeWorkspace(seedDir) {
         'desktop/engine/system.py',
         'packages/hshelm-protocol/src/hshelm_protocol/models.py',
         'packages/hshelm-operator/src/hshelm_operator/actuator/fsm_action.py',
+        'packages/hshelm-operator/src/hshelm_operator/core/adapters/platform/macos.py',
+        'packages/hshelm-operator/src/hshelm_operator/core/application/consumed_actions.py',
+        'packages/hshelm-operator/src/hshelm_operator/core/application/recommendation_flow.py',
         'packages/hshelm-operator/src/hshelm_operator/perception/config.py',
+        'packages/hshelm-operator/src/hshelm_operator/perception/log_state.py',
+        'packages/hshelm-operator/src/hshelm_operator/perception/observation_adapter.py',
+        'packages/hshelm-operator/src/hshelm_operator/perception/strategy.py',
+        'packages/hshelm-operator/src/hshelm_operator/runtime/bridge.py',
         'packages/hshelm-operator/src/hshelm_operator/runtime/runners.py',
+        'packages/hshelm-operator/src/hshelm_operator/runtime/sdk_host.py',
         'packages/hshelm-strategies/src/hshelm_strategies/hsbox/box_api/launcher.py',
+        'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/custom_pilot.py',
         'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/planner.py',
         'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/portable_model.py',
         'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/portable_advisor_bridge.py',
@@ -396,9 +397,17 @@ function ensureSeededRuntimeWorkspace(seedDir) {
   const existingMeta = readJsonSafe(markerPath);
   const seedHasFrontend = fs.existsSync(path.join(seedDir, 'frontend', 'dist', 'index.html'));
   const targetHasFrontend = fs.existsSync(path.join(targetDir, 'frontend', 'dist', 'index.html'));
+  const checkpoints = path.join(seedPilotRel, 'checkpoints');
+  const hasSeedModel = !app.isPackaged || (
+    fs.existsSync(path.join(seedDir, checkpoints)) &&
+    fs.readdirSync(path.join(seedDir, checkpoints)).some(
+      (name) => name.endsWith('.pt') && fs.existsSync(path.join(targetDir, checkpoints, name))
+    )
+  );
   if (
     existingMeta &&
     existingMeta.seedStamp === seedStat &&
+    hasSeedModel &&
     isValidProjectRoot(targetDir) &&
     (!seedHasFrontend || targetHasFrontend)
   ) {
@@ -412,7 +421,7 @@ function ensureSeededRuntimeWorkspace(seedDir) {
     if (seedHasFrontend) {
       fs.rmSync(path.join(targetDir, 'frontend', 'dist'), { recursive: true, force: true });
     }
-    if (existingMeta && existingMeta.pilotStamp && existingMeta.pilotStamp !== pilotStamp) {
+    if (!app.isPackaged && existingMeta && existingMeta.pilotStamp && existingMeta.pilotStamp !== pilotStamp) {
       fs.rmSync(path.join(targetDir, seedPilotRel, 'exp', 'bin'), { recursive: true, force: true });
     }
 
@@ -456,11 +465,15 @@ function ensureSeededRuntimeWorkspace(seedDir) {
     return isValidProjectRoot(targetDir) ? targetDir : null;
   } catch (err) {
     console.error('[HearthStoneHelm] Failed to sync bundled backend workspace:', err);
+    if (app.isPackaged) return null;
     return isValidProjectRoot(targetDir) ? targetDir : seedDir;
   }
 }
 
 async function resolveProjectRoot(forcePrompt = false) {
+  if (app.isPackaged) {
+    return ensureSeededRuntimeWorkspace(path.join(process.resourcesPath, 'backend'));
+  }
   if (!forcePrompt) {
     const candidates = [];
     if (process.env.HEARTHSTONEHELM_ROOT) candidates.push(process.env.HEARTHSTONEHELM_ROOT);
@@ -580,7 +593,7 @@ function buildBackendEnv(projectRoot = '') {
       ? winSysDotnet
       : process.env.DOTNET_ROOT || '';
 
-  return {
+  const env = {
     ...process.env,
     [pathKey]: mergedPath,
     DOTNET_ROOT: defaultDotnetRoot,
@@ -591,10 +604,15 @@ function buildBackendEnv(projectRoot = '') {
     PYTHONIOENCODING: 'utf-8',
     PYTHONUTF8: '1',
   };
+  return app.isPackaged ? bundledRuntime(process.resourcesPath, projectRoot, env).env : env;
 }
 
 function resolvePythonCommand(projectRoot) {
   const rpcRel = resolveRpcScriptRel(projectRoot);
+  if (app.isPackaged) {
+    const { cmd } = bundledRuntime(process.resourcesPath, projectRoot, process.env);
+    return { cmd, args: [rpcRel] };
+  }
   if (IS_WIN) {
     const env = buildBackendEnv(projectRoot);
     const winCandidates = [
@@ -632,31 +650,6 @@ function findExecutableInCandidates(candidates) {
     if (p && fs.existsSync(p)) return p;
   }
   return null;
-}
-
-function fastCheckMissingCoreFiles(projectRoot) {
-  const venvPy = IS_WIN
-    ? findExecutableInCandidates([
-        path.join(projectRoot, '.venv', 'Scripts', 'python.exe'),
-        path.join(projectRoot, 'runtime', 'python', 'python.exe'),
-      ])
-    : findExecutableInCandidates([
-        path.join(projectRoot, '.venv', 'bin', 'python3'),
-        path.join(projectRoot, '.venv', 'bin', 'python'),
-      ]);
-  if (IS_WIN) return !venvPy;
-  const pilotRel = resolvePilotDirRel(projectRoot);
-  const expDll = path.join(projectRoot, pilotRel, 'exp', 'bin', 'Release', 'net10.0', 'Experiment.dll');
-  const ckptDir = path.join(projectRoot, pilotRel, 'checkpoints');
-  let hasCkpt = false;
-  try {
-    if (fs.existsSync(ckptDir)) {
-      hasCkpt = fs.readdirSync(ckptDir).some((f) => f.endsWith('.pt'));
-    }
-  } catch {
-    hasCkpt = false;
-  }
-  return !venvPy || !fs.existsSync(expDll) || !hasCkpt;
 }
 
 function forceKillProcessTree(targetPid, isProcessGroup = false) {
@@ -710,7 +703,9 @@ function probeRuntimeEnvNode(projectRoot) {
   envProbeInFlight = new Promise((resolve) => {
     const env = buildBackendEnv(projectRoot);
     let pyCmd = null;
-    if (IS_WIN) {
+    if (app.isPackaged) {
+      pyCmd = resolvePythonCommand(projectRoot).cmd;
+    } else if (IS_WIN) {
       pyCmd = findRealWindowsPython({ projectRoot, env });
       if (!pyCmd) {
         const fallback = buildWindowsEnvProbeFallback({
@@ -754,7 +749,7 @@ function probeRuntimeEnvNode(projectRoot) {
       }
       finish({
         ok: true,
-        ready: !fastCheckMissingCoreFiles(projectRoot),
+        ready: false,
         summary: '环境检测超时，请点击「重新检测状态」重试',
         components: lastEnvProbeResult?.components || [],
       });
@@ -767,13 +762,8 @@ function probeRuntimeEnvNode(projectRoot) {
       finish({
         ok: true,
         ready: false,
-        summary: '未检测到本地 Python 环境，点击下方按钮将自动安装 uv、Python 3.12 及所需依赖',
-        components: [
-          { key: 'uv', label: 'uv 包管理器', ready: false, detail: '待自动下载安装' },
-          { key: 'op_python', label: '操作层 Python 3.12 环境 (pyproject.toml)', ready: false, detail: '待自动下载安装' },
-          { key: 'dotnet', label: 'HearthPilot .NET 10 SDK (>= 10.0.402)', ready: false, optional: IS_WIN, detail: '待自动检测与安装' },
-          { key: 'simulator', label: 'FasterStone C# 模拟引擎 (Experiment.dll)', ready: false, optional: IS_WIN, detail: '待编译' },
-        ],
+        summary: '无法启动 Python 解释器，请检查桌面引擎日志',
+        components: [],
       });
     });
     child.on('close', (code) => {
@@ -786,8 +776,8 @@ function probeRuntimeEnvNode(projectRoot) {
       }
       finish({
         ok: true,
-        ready: !fastCheckMissingCoreFiles(projectRoot),
-        summary: '部分运行组件尚未配置，请选择镜像源后点击安装',
+        ready: false,
+        summary: '无法读取运行组件状态，请检查桌面引擎日志',
         components: [],
       });
     });
@@ -881,6 +871,7 @@ async function ensureBackendRunning(projectRoot) {
     cmd,
     args,
     env: buildBackendEnv(projectRoot),
+    timeoutMs: app.isPackaged ? 90000 : 25000,
     onUnexpectedExit: (code, stderrBuf) => {
       if (!isQuitting && code && code !== 0) {
         console.error('[HearthStoneHelm] Desktop RPC engine exited unexpectedly:', code, stderrBuf);
@@ -954,14 +945,13 @@ function buildAppMenu() {
       },
     },
     {
-      label: '初始化环境与系统权限检测向导…',
-      click: async () => {
-        const root = activeProjectRoot || (await resolveProjectRoot(false));
-        await openReactSetupView(root, false);
-      },
+      label: 'macOS 系统授权…',
+      visible: IS_MAC,
+      click: showMacPermissions,
     },
     {
       label: '定位策略与操作层目录…',
+      visible: !app.isPackaged,
       click: async () => {
         const root = await resolveProjectRoot(true);
         if (root && mainWindow) {
@@ -1076,6 +1066,7 @@ function buildAppMenu() {
 async function createMainWindow() {
   const projectRoot = await resolveProjectRoot(false);
   if (!projectRoot) {
+    if (app.isPackaged) dialog.showErrorBox('无法准备桌面引擎', '请检查安装包是否完整、用户目录是否可写，以及磁盘剩余空间。');
     isQuitting = true;
     app.quit();
     return;
@@ -1119,6 +1110,7 @@ async function createMainWindow() {
       backgroundThrottling: false,
       additionalArguments: [
         `--hs-theme-mode=${savedThemeMode}`,
+        ...(app.isPackaged ? ['--hs-bundled'] : []),
         ...(softwareRenderActive ? ['--hs-software-render=1'] : []),
       ],
     },
@@ -1245,39 +1237,27 @@ async function createMainWindow() {
     return { accessibility, screen };
   };
 
-  const initialPerms = checkMacPermissionsSync();
-  const needsMacPerms =
-    IS_MAC &&
-    process.env.HEARTHSTONEHELM_SKIP_PERM_GATE !== '1' &&
-    (!initialPerms.accessibility || !initialPerms.screen);
-  const missingCoreDeps = fastCheckMissingCoreFiles(projectRoot);
-
-  if (!missingCoreDeps && needsMacPerms) {
-    ensureBackendRunning(projectRoot).catch(() => {});
-  }
-
-  if (needsMacPerms || missingCoreDeps) {
-    await openReactSetupView(projectRoot, false);
-    return;
-  }
-
+  const view = process.env.HEARTHSTONEHELM_SKIP_PERM_GATE === '1'
+    ? '' : startupView(process.platform, checkMacPermissionsSync());
   await mainWindow.loadFile(path.join(__dirname, 'splash.html'));
-
   try {
     await ensureBackendRunning(projectRoot);
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      await loadCockpitView(projectRoot);
-    }
+    await loadCockpitView(projectRoot, view);
   } catch (err) {
-    console.warn('[HearthStoneHelm] Falling back to React environment setup wizard:', err);
-    await openReactSetupView(projectRoot, false);
+    showFallbackDiagnostic(
+      '桌面引擎启动失败',
+      app.isPackaged
+        ? '请重试。若问题持续，请检查安装包是否完整，或使用完整版覆盖安装。'
+        : '请在项目根目录执行 uv sync，并检查开发环境。',
+      err instanceof Error ? err.message : String(err)
+    );
   }
 }
 
 // ---------------------------------------------------------------- IPC Handlers
 ipcMain.handle('hs:rpc', async (_event, req) => {
   if (!rpcBridge.isRunning()) {
-    throw new Error('桌面引擎尚未启动（请先完成环境初始化向导）');
+    throw new Error('桌面引擎尚未启动，请重新连接');
   }
   const resp = await rpcBridge.request({
     method: req?.method || 'GET',
@@ -1289,13 +1269,44 @@ ipcMain.handle('hs:rpc', async (_event, req) => {
   return resp.data;
 });
 
-ipcMain.handle('hs:pick-directory', async (_event, title) => {
-  const res = await dialog.showOpenDialog(mainWindow || undefined, {
+ipcMain.handle('hs:pick-directory', async (_event, title, defaultPath) => {
+  const opts = {
     title: title || '选择目录',
     properties: ['openDirectory'],
-  });
+  };
+  const candidate = String(defaultPath || '').trim();
+  if (candidate) {
+    try {
+      const resolved = path.resolve(candidate);
+      if (fs.existsSync(resolved)) {
+        opts.defaultPath = fs.statSync(resolved).isDirectory()
+          ? resolved
+          : path.dirname(resolved);
+      }
+    } catch {
+      // ignore invalid defaultPath
+    }
+  }
+  const res = await dialog.showOpenDialog(mainWindow || undefined, opts);
   if (res.canceled || !res.filePaths || !res.filePaths[0]) return '';
   return res.filePaths[0];
+});
+
+ipcMain.handle('hs:open-path', async (_event, targetPath) => {
+  const raw = String(targetPath || '').trim();
+  if (!raw) return { ok: false, error: '目录路径为空' };
+  try {
+    const resolved = path.resolve(raw);
+    if (!fs.existsSync(resolved)) {
+      return { ok: false, error: `目录不存在：${resolved}` };
+    }
+    const dir = fs.statSync(resolved).isDirectory() ? resolved : path.dirname(resolved);
+    const errMsg = await shell.openPath(dir);
+    if (errMsg) return { ok: false, error: errMsg };
+    return { ok: true, path: dir };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
 });
 
 ipcMain.handle('hs:export-model', async (_event, modelId, kind) => {
@@ -1337,6 +1348,7 @@ ipcMain.handle('hs:env-probe', async () => {
 });
 
 ipcMain.handle('hs:env-install', async (_event, mirror, boxOnly) => {
+  if (app.isPackaged) return { ok: false, ready: false, error: '内置运行环境由安装包提供' };
   const root = activeProjectRoot || (await resolveProjectRoot(false));
   if (!root) return { ok: false, ready: false, error: '未找到项目根目录' };
   if (envInstallInFlight) return { ok: false, ready: false, error: '环境安装任务正在进行中，请稍候' };
@@ -1358,9 +1370,8 @@ ipcMain.handle('hs:env-install', async (_event, mirror, boxOnly) => {
 });
 
 ipcMain.handle('hs:open-env-wizard', async () => {
-  const root = activeProjectRoot || (await resolveProjectRoot(false));
-  await openReactSetupView(root, false);
-  return { ok: true };
+  await showMacPermissions();
+  return { ok: IS_MAC };
 });
 
 ipcMain.handle('hs:check-mac-permissions', async () => {
@@ -1444,11 +1455,8 @@ ipcMain.handle('hs:retry-load-ui', async () => {
   const root = activeProjectRoot || (await resolveProjectRoot(false));
   if (!root || !mainWindow || mainWindow.isDestroyed()) return { ok: false };
   try {
-    if (rpcBridge.isRunning()) {
-      await loadCockpitView(root);
-    } else {
-      await openReactSetupView(root, false);
-    }
+    await ensureBackendRunning(root);
+    await loadCockpitView(root);
     return { ok: true };
   } catch (err) {
     console.warn('[HearthStoneHelm] Retry load UI failed:', err);
@@ -1512,7 +1520,7 @@ ipcMain.handle('hs:enter-cockpit', async (_event, destination) => {
     return { ok: true };
   } catch (err) {
     dialog.showErrorBox('桌面引擎启动失败', err instanceof Error ? err.message : String(err));
-    await openReactSetupView(root, false);
+    await loadCockpitView(root);
     return { ok: false };
   }
 });

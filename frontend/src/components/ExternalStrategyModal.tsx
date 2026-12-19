@@ -22,7 +22,6 @@ import {
 } from '@phosphor-icons/react';
 import { api } from '../api';
 import type {
-  BuiltinRuleStrategyItem,
   ExternalPluginItem,
   PluginsOverviewResponse,
 } from '../types';
@@ -84,7 +83,6 @@ export const ExternalStrategyModal: React.FC<ExternalStrategyModalProps> = ({
   }, [open]);
 
   const plugins: ExternalPluginItem[] = overview?.plugins || [];
-  const builtinRules: BuiltinRuleStrategyItem[] = overview?.builtin_rules || [];
 
   const handleBrowseLocalDir = async () => {
     if (!window.hsDesktop?.pickDirectory) return;
@@ -209,7 +207,7 @@ export const ExternalStrategyModal: React.FC<ExternalStrategyModalProps> = ({
       title={
         <Space size={8}>
           <PlugsConnected size={18} weight="bold" style={{ color: 'var(--hs-accent)' }} />
-          <span>开放策略中心（本地插件 / 远程 HTTP / 内置规则）</span>
+          <span>外部策略管理（本地插件 / 远程 HTTP）</span>
         </Space>
       }
     >
@@ -227,7 +225,7 @@ export const ExternalStrategyModal: React.FC<ExternalStrategyModalProps> = ({
         items={[
           {
             key: 'mounted',
-            label: `已挂载与内置规则 (${plugins.length + builtinRules.length})`,
+            label: `已挂载外部策略 (${plugins.length})`,
             children: (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 <Text type="secondary" style={{ fontSize: 12.5 }}>
@@ -235,6 +233,20 @@ export const ExternalStrategyModal: React.FC<ExternalStrategyModalProps> = ({
                 </Text>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {plugins.length === 0 && (
+                    <div
+                      style={{
+                        padding: '18px 16px',
+                        borderRadius: 10,
+                        border: '1px dashed var(--hs-shell-ring)',
+                        textAlign: 'center',
+                      }}
+                    >
+                      <Text type="secondary" style={{ fontSize: 12.5 }}>
+                        尚未挂载任何外部策略插件。普通玩家与 HearthPilot 模型请直接在主界面使用「HearthPilot」模式；如需接入第三方自定义策略，可切换到上方「本地目录 / .zip」或「远程 HTTP」标签页挂载。
+                      </Text>
+                    </div>
+                  )}
                   {plugins.map((p) => {
                     const isActive = activeStrategyKey === p.key;
                     return (
@@ -299,36 +311,6 @@ export const ExternalStrategyModal: React.FC<ExternalStrategyModalProps> = ({
                             />
                           </Popconfirm>
                         </Space>
-                      </div>
-                    );
-                  })}
-
-                  {builtinRules.map((rule) => {
-                    const isActive = activeStrategyKey === rule.key;
-                    return (
-                      <div
-                        key={rule.key}
-                        style={{
-                          padding: '8px 12px',
-                          borderRadius: 10,
-                          border: `1px solid ${isActive ? 'var(--hs-accent)' : 'var(--hs-shell-ring)'}`,
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                        }}
-                      >
-                        <Space size={8}>
-                          <Text strong>{rule.label}</Text>
-                          <Tag bordered={false}>零显卡纯规则</Tag>
-                        </Space>
-                        <Button
-                          size="small"
-                          type={isActive ? 'default' : 'primary'}
-                          disabled={disabled || isActive}
-                          onClick={() => void onSelectStrategy(rule.key)}
-                        >
-                          {isActive ? '已选用' : '启用'}
-                        </Button>
                       </div>
                     );
                   })}

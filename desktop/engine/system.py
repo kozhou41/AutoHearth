@@ -279,6 +279,8 @@ def api_env_status() -> dict[str, Any]:
 
 
 def api_env_install(body: Optional[dict[str, Any]] = None) -> tuple[dict[str, Any], int]:
+    if os.getenv("HSHELM_RUNTIME"):
+        return {"ok": False, "error": "内置运行环境由安装包提供"}, 409
     body = body or {}
     if getattr(state.CTRL, "automation_thread", None) is not None:
         return {"ok": False, "error": "自动化对战正在运行中，请先停止后再执行环境安装"}, 409

@@ -37,6 +37,7 @@ export function parseLatestStrategy(
     const isPilotStrategy = line.includes('[策略推荐]');
     const isBoxRecommendation = allowBoxFallback && line.includes('[推荐]') && !isPilotStrategy;
     if (!isPilotStrategy && !isBoxRecommendation) continue;
+    if (isPilotStrategy && /动作实体已失效|等待下一帧重算/.test(line)) continue;
     if (isBoxRecommendation) {
       const prob = line.match(/(?:AI)?(?:预估)?胜率\s*[:：]?\s*([\d.]+)%/);
       const boxBody = line.replace(/^.*?\[推荐\]\s*/, '').replace(/^原文[：:]\s*/, '').trim();
@@ -138,11 +139,17 @@ export function matchView(status: StatusSnapshot | null, logs: LogEntry[]) {
     else if (['WARN', 'ERROR'].includes(entry.eff_level || entry.level)) text = line;
     if (text && events.at(-1)?.text !== text) events.push({ time: timeOf(entry), text });
   }
+  const isSdkStrategy = /^(?:rule|ext|http):/.test(status.strategy.key);
   const deckLabel = isBoxMode
     ? status.box_dom?.enabled === false
       ? '盒子 OCR'
       : '盒子 DOM'
-    : status.strategy.key.replace(/^hearthpilot:/, '');
+    : isSdkStrategy && status.strategy.label
+      ? status.strategy.label
+          .replace(/^(?:外部策略|内置规则|远程策略)\s*·\s*/, '')
+          .replace(/\s+v\d[\w.-]*$/, '')
+          .trim() || status.strategy.key
+      : status.strategy.key.replace(/^hearthpilot:/, '');
   return {
     id: match.id,
     automatic,

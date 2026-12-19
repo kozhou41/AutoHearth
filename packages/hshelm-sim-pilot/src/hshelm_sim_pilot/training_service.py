@@ -47,9 +47,13 @@ from .deck_utils import (
 )
 from .planner import (
     ARRIVER_ROOT,
+    DEFAULT_PILOT_ROOT,
     HearthPilotPlanner,
     PROJECT_ROOT,
     list_checkpoints,
+    list_strategy_deck_codes,
+    list_strategy_labels,
+    match_live_deck_archetype,
     probe_hearthpilot_environment,
     resolve_hearthpilot_paths,
 )
@@ -57,6 +61,7 @@ from .portable_model import (
     PORTABLE_MANIFEST_FILENAME,
     is_portable_model_path,
     is_portable_zip_bytes,
+    read_portable_manifest,
     validate_portable_model,
 )
 from .training_worker import (
@@ -255,7 +260,7 @@ def _detect_hardware_spec(
         device_badge = f"CUDA 已检出 ({gpu_name})" if gpu_name else "CUDA 已检出"
         start_button_device = "CUDA"
     else:
-        device_badge = "CPU 模式" if torch_ok else "PyTorch 待安装"
+        device_badge = "CPU 模式" if torch_ok else "PyTorch 不可用"
         start_button_device = "CPU"
 
     hw_title = f"{cpu_brand} · {ram_gb} GB" if ram_gb > 0 else cpu_brand
@@ -277,6 +282,8 @@ def _detect_hardware_spec(
 
 
 def _find_python_executable(project_root: Path) -> str:
+    if os.getenv("HSHELM_RUNTIME"):
+        return sys.executable
     candidates = (
         [
             project_root / ".venv" / "Scripts" / "python.exe",
@@ -359,7 +366,7 @@ class HearthPilotTrainingService:
         self._hw_cache: Optional[tuple[float, dict[str, Any]]] = None
 
         # CUDA PyTorch upgrade background task state
-        self._cuda_lock = threading.Lock()
+        self._cuda_lock = threading.RLock()
         self._cuda_running: bool = False
         self._cuda_ok: bool = False
         self._cuda_upgraded: bool = False
@@ -710,7 +717,7 @@ class HearthPilotTrainingService:
             },
             {
                 "key": "dotnet",
-                "label": ".NET 10 运行时 / SDK",
+                "label": ".NET 10 运行时",
                 "ready": dotnet_ok,
                 "detail": str(paths.get("dotnet_bin") or ".NET 10 未安装"),
             },
@@ -785,21 +792,43 @@ class HearthPilotTrainingService:
         models_map = self._read_index_raw()
         changed = False
         paths = resolve_hearthpilot_paths()
-        official_files = list_checkpoints(paths["pilot_root"])
+        active_pilot_root = Path(paths["pilot_root"]).resolve()
+        default_pilot_root = DEFAULT_PILOT_ROOT.resolve()
 
-        # 1. Discover official checkpoints in HearthPilot/checkpoints/
-        for pt in official_files:
+        # 1. Discover official checkpoints in built-in HearthPilot/checkpoints/ AND active custom pilot
+        discovered_engine_ckpts: list[tuple[Path, bool]] = []
+        seen_names: set[str] = set()
+        for pt in list_checkpoints(active_pilot_root):
+            is_builtin = False
+            try:
+                pt.resolve().relative_to(default_pilot_root)
+                is_builtin = True
+            except ValueError:
+                is_builtin = False
+            discovered_engine_ckpts.append((pt, is_builtin))
+            seen_names.add(pt.name)
+        if active_pilot_root != default_pilot_root:
+            for pt in list_checkpoints(default_pilot_root):
+                if pt.name not in seen_names:
+                    discovered_engine_ckpts.append((pt, True))
+                    seen_names.add(pt.name)
+
+        for pt, is_builtin in discovered_engine_ckpts:
             mid = f"official:{pt.name}"
             default_name, recommended = _official_display_name(pt.name)
+            if not is_builtin:
+                default_name = f"引擎权重 · {pt.stem}"
+            src_label = "官方模型" if is_builtin else "自定义引擎权重"
             existing = models_map.get(mid)
             if existing is None:
                 models_map[mid] = {
                     "id": mid,
                     "display_name": default_name,
                     "source": "official",
-                    "source_label": "官方模型",
-                    "recommended": recommended,
+                    "source_label": src_label,
+                    "recommended": recommended and is_builtin,
                     "checkpoint_path": str(pt.resolve()),
+                    "pilot_root": "" if is_builtin else str(active_pilot_root),
                     "created_at": pt.stat().st_mtime,
                     "primary_deck_label": "内置 52 套标准卡组",
                     "opponent_label": "全池均衡训练",
@@ -812,6 +841,13 @@ class HearthPilotTrainingService:
             else:
                 if existing.get("checkpoint_path") != str(pt.resolve()):
                     existing["checkpoint_path"] = str(pt.resolve())
+                    changed = True
+                if existing.get("source_label") != src_label:
+                    existing["source_label"] = src_label
+                    changed = True
+                expected_pilot_root = "" if is_builtin else str(active_pilot_root)
+                if existing.get("pilot_root", "") != expected_pilot_root:
+                    existing["pilot_root"] = expected_pilot_root
                     changed = True
 
         # 2. Discover any run directories with final.pt + run_meta.json not yet in index
@@ -872,9 +908,18 @@ class HearthPilotTrainingService:
                 else None
             )
 
+            active_pilot_root = Path(paths["pilot_root"]).resolve()
             items: list[dict[str, Any]] = []
             for mid, rec in models_map.items():
                 ckpt_path = Path(str(rec["checkpoint_path"])).resolve()
+                # Hide checkpoints scoped to a different inactive custom HearthPilot engine
+                rec_pilot_root = str(rec.get("pilot_root") or "").strip()
+                if rec_pilot_root:
+                    try:
+                        if Path(rec_pilot_root).resolve() != active_pilot_root:
+                            continue
+                    except OSError:
+                        continue
                 is_portable = str(rec.get("source") or "") == "portable" or is_portable_model_path(ckpt_path)
                 try:
                     stat = ckpt_path.stat()
@@ -1131,6 +1176,92 @@ class HearthPilotTrainingService:
         assert updated is not None
         return updated
 
+    def _infer_model_target_deck(self, model: dict[str, Any]) -> Optional[str]:
+        """Infer a single target HearthPilot deck name for deck-specific models.
+
+        Returns None for multi-deck general models (e.g., official R12a or full-pool self-play)
+        so switching to a general model preserves whatever deck the user already chose.
+        """
+        try:
+            labels = list_strategy_labels()
+        except Exception:
+            labels = {}
+        deck_names = {
+            k.split(":", 1)[1].strip()
+            for k in labels
+            if isinstance(k, str) and k.startswith("hearthpilot:") and ":" in k
+        }
+        if not deck_names:
+            return None
+
+        primary = str(model.get("primary_deck_label") or "").strip()
+        if primary in deck_names:
+            return primary
+
+        ckpt_raw = str(model.get("checkpoint_path") or "").strip()
+        ckpt_path = Path(ckpt_raw) if ckpt_raw else None
+        extra_deck_code = ""
+        if ckpt_path and (model.get("is_portable") or ckpt_path.name == PORTABLE_MANIFEST_FILENAME):
+            try:
+                manifest = read_portable_manifest(ckpt_path)
+                deck_from_manifest = str(manifest.get("deck_name") or "").strip()
+                if deck_from_manifest in deck_names:
+                    return deck_from_manifest
+                extra_deck_code = str(manifest.get("deck_code") or "").strip()
+            except Exception:
+                pass
+
+        # Trained custom-deck runs store `custom_deck_code` in `run_meta.json`: match closest catalog archetype by 30-card overlap.
+        if not extra_deck_code:
+            run_dir_raw = str(model.get("run_dir") or "").strip()
+            if run_dir_raw:
+                meta_path = Path(run_dir_raw) / "run_meta.json"
+                if meta_path.is_file():
+                    try:
+                        run_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                        extra_deck_code = str(run_meta.get("custom_deck_code") or "").strip()
+                    except Exception:
+                        pass
+        if extra_deck_code:
+            try:
+                raw_codes = list_strategy_deck_codes()
+                catalog_decks = {
+                    k.split(":", 1)[1].strip(): v
+                    for k, v in raw_codes.items()
+                    if isinstance(k, str) and k.startswith("hearthpilot:") and ":" in k and v
+                }
+                matched = match_live_deck_archetype(primary, extra_deck_code, catalog_decks)
+                if matched in deck_names:
+                    return matched
+            except Exception:
+                pass
+
+        # Skip substring matching for multi-deck official / full-pool models.
+        filename = str(model.get("filename") or (ckpt_path.name if ckpt_path else "")).strip()
+        if filename == OFFICIAL_RECOMMENDED_FILENAME:
+            return None
+        if "全池" in primary or "全池" in str(model.get("display_name") or ""):
+            return None
+        if model.get("source") == "official" and not model.get("pilot_root") and model.get("source_label") == "官方模型":
+            return None
+
+        candidates = [
+            str(model.get("display_name") or "").strip(),
+            ckpt_path.stem if ckpt_path else "",
+            Path(str(model.get("pilot_root") or "")).name if model.get("pilot_root") else "",
+        ]
+        for text in candidates:
+            if not text:
+                continue
+            hits = [d for d in deck_names if d and d in text]
+            if not hits:
+                continue
+            # Keep maximal matches (exclude a shorter deck name wholly contained in a longer hit).
+            maximal = [h for h in hits if not any(other != h and h in other for other in hits)]
+            if len(maximal) == 1:
+                return maximal[0]
+        return None
+
     def activate_inference_model(self, model_id: str) -> dict[str, Any]:
         target = self.get_model(model_id)
         if target is None:
@@ -1173,13 +1304,37 @@ class HearthPilotTrainingService:
                 candidate.stop()
                 save_checkpoint_selection()
 
-            self._emit_app_log("SYS", f"[模型管理] 已切换推理模型为「{target['display_name']}」({target['location_display']})")
+            synced_deck_name: Optional[str] = None
+            synced_strategy: Optional[str] = None
+            inferred_deck = self._infer_model_target_deck(target)
+            if inferred_deck:
+                target_strategy = f"hearthpilot:{inferred_deck}"
+                cur_strategy = config.strategy_setting()
+                if not cur_strategy or cur_strategy.startswith("hearthpilot:"):
+                    if cur_strategy != target_strategy:
+                        config.save_strategy_setting(target_strategy)
+                    synced_deck_name = inferred_deck
+                    synced_strategy = target_strategy
+                    if engine is not None and hasattr(engine, "set_strategy_key"):
+                        try:
+                            engine.set_strategy_key(target_strategy)
+                            FSM_action._decision_engine_strategy = target_strategy
+                        except Exception:
+                            pass
+
+            sync_note = f"（已自动联动套牌「{synced_deck_name}」）" if synced_deck_name else ""
+            self._emit_app_log(
+                "SYS",
+                f"[模型管理] 已切换推理模型为「{target['display_name']}」({target['location_display']}){sync_note}",
+            )
             return {
                 "ok": True,
                 "active_model": self.get_model(target["id"]) or target,
                 "config": saved_cfg,
                 "reloaded": reloaded,
                 "models": self.list_models(),
+                "synced_strategy": synced_strategy,
+                "synced_deck_name": synced_deck_name,
             }
 
     def delete_model(self, model_id: str) -> dict[str, Any]:
@@ -2007,7 +2162,7 @@ class HearthPilotTrainingService:
 
         env_info = self.environment_overview()
         if mode == "online" and not env_info["online_ready"]:
-            raise ValueError(f"训练环境尚未就绪：{env_info['summary']}。请先点击「一键准备」。")
+            raise ValueError(f"训练环境尚未就绪：{env_info['summary']}。请检查所选引擎和模型。")
         if mode == "offline" and not env_info["offline_ready"]:
             raise ValueError("缺少 PyTorch 或起始模型权重，请先准备环境。")
 
@@ -2588,7 +2743,7 @@ class HearthPilotTrainingService:
 
         env_info = self.environment_overview()
         if mode == "online" and not env_info["online_ready"]:
-            raise ValueError(f"训练环境尚未就绪：{env_info['summary']}。请先点击「一键准备」。")
+            raise ValueError(f"训练环境尚未就绪：{env_info['summary']}。请检查所选引擎和模型。")
         if mode == "offline" and not env_info["offline_ready"]:
             raise ValueError("缺少 PyTorch 或起始模型权重，请先准备环境。")
 
@@ -2849,6 +3004,7 @@ class HearthPilotTrainingService:
         primary_deck_label = "内置 52 套标准卡组抽样"
         opponent_label = "内置 52 套标准卡组抽样"
         scope_label = "从内置卡组池抽样"
+        pending_eval_decks: Optional[dict[str, str]] = None
 
         if scope == "run":
             round_match = ROUND_MODEL_ID.fullmatch(after_m["id"])
@@ -2874,11 +3030,51 @@ class HearthPilotTrainingService:
                 scope_label = "沿用训练卡组与对手"
             else:
                 scope = "pool"
+        elif scope == "deck":
+            std_decks_path = Path(paths["decks_file"])
+            if not std_decks_path.is_file():
+                raise ValueError("未找到内置标准卡组池文件 standard-decks-v3722.json。")
+            builtin_map: dict[str, str] = json.loads(std_decks_path.read_text(encoding="utf-8"))
+            req_code = str(payload.get("custom_deck_code") or "").strip()
+            req_name = str(payload.get("custom_deck_name") or "").strip()
+            req_deck = str(payload.get("primary_deck") or "").strip()
+
+            if req_code:
+                val = validate_decks(req_code, custom_name=req_name, allow_multiple=False)
+                if not val["ok"] or not val["decks"]:
+                    raise ValueError(val.get("error") or "评测自定义套牌码校验未通过。")
+                p_deck = val["decks"][0]
+                primary_deck = str(p_deck["name"]).strip() or "自定义评测卡组"
+                primary_code = str(p_deck["code"]).strip()
+                pending_eval_decks = {primary_deck: primary_code}
+                for b_name, b_code in builtin_map.items():
+                    key = f"{b_name} (内置池)" if b_name == primary_deck and b_code != primary_code else b_name
+                    if key not in pending_eval_decks:
+                        pending_eval_decks[key] = b_code
+                primary_deck_label = primary_deck
+                opponent_label = f"内置 {len(builtin_map)} 套标准卡组池"
+                scope_label = f"定向单卡组评测（{primary_deck}）"
+            else:
+                if not req_deck:
+                    raise ValueError("请选择要定向评测的卡组，或粘贴自定义套牌代码。")
+                if req_deck not in builtin_map:
+                    raise ValueError(f"当前引擎内置卡组池中不存在「{req_deck}」。")
+                primary_deck = req_deck
+                primary_deck_label = req_deck
+                opponent_label = f"内置 {len(builtin_map)} 套标准卡组池"
+                scope_label = f"定向单卡组评测（{req_deck}）"
 
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         eval_id = f"eval-{stamp}-{uuid.uuid4().hex[:6]}"
         eval_dir = self._evals_dir / eval_id
         eval_dir.mkdir(parents=True, exist_ok=True)
+        if pending_eval_decks is not None:
+            eval_decks_path = eval_dir / "decks.json"
+            eval_decks_path.write_text(
+                json.dumps(pending_eval_decks, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            decks_file = str(eval_decks_path.resolve())
         stop_file = eval_dir / "stop.flag"
 
         hw = env_info["hardware"]

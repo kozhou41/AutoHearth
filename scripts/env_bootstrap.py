@@ -270,6 +270,8 @@ def find_uv_binary(env: Optional[dict[str, str]] = None) -> Optional[str]:
 
 
 def find_venv_python(project_root: Path) -> Optional[Path]:
+    if os.getenv("HSHELM_RUNTIME"):
+        return Path(sys.executable)
     candidates = (
         [
             project_root / ".venv" / "Scripts" / "python.exe",
@@ -288,6 +290,9 @@ def find_venv_python(project_root: Path) -> Optional[Path]:
 
 
 def find_dotnet_binary(env: Optional[dict[str, str]] = None) -> Optional[str]:
+    if runtime := os.getenv("HSHELM_RUNTIME"):
+        binary = Path(runtime) / "dotnet" / ("dotnet.exe" if IS_WIN else "dotnet")
+        return str(binary) if binary.is_file() else None
     home = Path.home()
     candidates = (
         [
@@ -418,7 +423,6 @@ def _parse_pilot_required_imports(project_root: Path) -> list[str]:
     pkg_to_mod = {
         "torch": "torch",
         "numpy": "numpy",
-        "pytest": "pytest",
         "scipy": "scipy",
         "scikit-learn": "sklearn",
         "lightgbm": "lightgbm",
@@ -551,7 +555,8 @@ def probe_environment(project_root: Optional[Path] = None) -> dict[str, Any]:
     root = Path(project_root or _default_repo_root()).resolve()
     env = _augmented_env()
 
-    uv_bin = find_uv_binary(env)
+    runtime = os.getenv("HSHELM_RUNTIME")
+    uv_bin = None if runtime else find_uv_binary(env)
     uv_detail = "未安装（一键下载时自动安装 uv）"
     if uv_bin:
         try:
@@ -577,9 +582,11 @@ def probe_environment(project_root: Optional[Path] = None) -> dict[str, Any]:
     pilot_dir = _pilot_root(root)
     exp_dll = pilot_dir / "exp" / "bin" / "Release" / "net10.0" / "Experiment.dll"
     exp_csproj = pilot_dir / "exp" / "Experiment.csproj"
+    if runtime:
+        exp_dll = Path(runtime) / "experiment" / "Experiment.dll"
     dll_ok = exp_dll.is_file()
     if dll_ok:
-        dll_detail = f"已编译就绪 ({exp_dll.relative_to(root)})"
+        dll_detail = f"已编译就绪 ({exp_dll})"
     elif exp_csproj.is_file():
         dll_detail = "尚未编译（一键下载将还原 NuGet 并编译 FasterStone / Experiment.dll）"
     else:
@@ -645,9 +652,16 @@ def probe_environment(project_root: Optional[Path] = None) -> dict[str, Any]:
         },
     ]
 
+    if runtime:
+        components = [c for c in components if c["key"] != "uv"]
+        for component in components:
+            if component["key"] == "dotnet":
+                component.update(label=".NET 10 运行时", label_en=".NET 10 Runtime")
+            if not component["ready"]:
+                component["detail"] = "内置组件不可用，请检查安装包完整性"
     pilot_ready = bool(op_py_ok and pilot_py_ok and dotnet_rt_ok and dll_ok and ckpt_ok)
-    ready = bool(op_py_ok) if IS_WIN else pilot_ready
-    if IS_WIN:
+    ready = bool(op_py_ok) if IS_WIN and not runtime else pilot_ready
+    if IS_WIN and not runtime:
         for component in components:
             if component["key"] in ("pilot_python", "dotnet", "simulator", "checkpoint"):
                 component["optional"] = True
@@ -669,6 +683,8 @@ def probe_environment(project_root: Optional[Path] = None) -> dict[str, Any]:
         "summary": (
             "操作层与 HearthPilot 推理层全部运行依赖已就绪，可直接开始挂机"
             if pilot_ready
+            else "内置组件不可用，请检查安装包完整性"
+            if runtime
             else "Windows 盒子运行环境已就绪，可按需安装 HearthPilot"
             if ready
             else f"初次使用待配置 {len(missing_labels)} 项依赖：{'、'.join(missing_labels)}"
@@ -930,15 +946,6 @@ def _sync_python_environments(
         if rc_pilot != 0:
             raise RuntimeError(f"安装 HearthPilot/requirements.txt 失败（退出码 {rc_pilot}）。")
 
-    if IS_WIN and include_pilot:
-        install_windows_cuda_torch(
-            uv_bin=uv_bin,
-            project_root=project_root,
-            mirror_cfg=mirror_cfg,
-            env=env,
-            emit=emit,
-        )
-
 
 def install_windows_cuda_torch(
     *,
@@ -948,7 +955,7 @@ def install_windows_cuda_torch(
     env: dict[str, str],
     emit: Callable[[str], None],
 ) -> bool:
-    """Install CUDA-enabled PyTorch into .venv when a Windows NVIDIA GPU is present."""
+    """Install CUDA on request into user data (packaged) or the development venv."""
     if not IS_WIN:
         return False
 
@@ -956,11 +963,15 @@ def install_windows_cuda_torch(
     if not gpu_info["available"]:
         return False
 
+    if os.getenv("HSHELM_RUNTIME"):
+        from cuda_runtime import install
+        return install(project_root, _stream_command, emit)
+
     venv_py = find_venv_python(project_root)
     if venv_py is None or not venv_py.is_file():
         raise RuntimeError("未找到 .venv Python，请先完成基础运行环境初始化。")
 
-    uv_exe = uv_bin or find_uv_binary(env) or ensure_uv(mirror_cfg=mirror_cfg, env=env, emit=emit)
+    uv_exe = uv_bin or _install_uv_if_missing(project_root=project_root, mirror_cfg=mirror_cfg, env=env, emit=emit)
     _, pilot_ok, _, _, torch_meta = _check_venv_packages(project_root, venv_py, env)
     if pilot_ok and torch_meta.get("cuda_version") and torch_meta.get("cuda_available"):
         emit(
@@ -1303,6 +1314,8 @@ def run_bootstrap_install(
     emit: Optional[Callable[[str], None]] = None,
 ) -> dict[str, Any]:
     root = Path(project_root or _default_repo_root()).resolve()
+    if os.getenv("HSHELM_RUNTIME"):
+        raise RuntimeError("内置运行环境禁止在线同步")
     mirror_key = normalize_mirror(mirror)
     mirror_cfg = MIRROR_SOURCES[mirror_key]
     log_fn = emit or (lambda msg: print(msg, flush=True))
@@ -1333,14 +1346,6 @@ def run_bootstrap_install(
         )
     else:
         log_fn(f"[2/6] 操作层与 HearthPilot Python 环境已就绪：{op_detail} | {pilot_detail}")
-        if IS_WIN and include_pilot and not (torch_cuda_meta.get("cuda_version") and torch_cuda_meta.get("cuda_available")):
-            install_windows_cuda_torch(
-                uv_bin=uv_bin,
-                project_root=root,
-                mirror_cfg=mirror_cfg,
-                env=env,
-                emit=log_fn,
-            )
 
     if not include_pilot:
         _provision_hearthstone_log_config(project_root=root, env=env, emit=log_fn)

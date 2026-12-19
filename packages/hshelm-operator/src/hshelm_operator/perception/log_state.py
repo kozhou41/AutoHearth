@@ -92,6 +92,10 @@ class LogState:
         self.current_update_id = 0
         self.revision = 0
         self.game_generation = 0
+        # 回溯（GAME_RESET -> RESET_GAME）计数：同回合回溯会复用回合号与选项实体 id，
+        # 必须递增此计数器通知执行层清空 consumed/blocked/pending，避免 already_consumed 卡死。
+        self.reset_count = 0
+        self.general_choice_seq = 0
         self.general_choice_id = None
         self.general_choice_player = None
         self.general_choice_source_card_id = None
@@ -539,6 +543,7 @@ def update_state(state, line_info_container):
         # FULL_ENTITY - Updating，快照之后召唤的随从（如死骑「昨日之影」召唤的4个3/2影子）、
         # 装备的武器或衍生的手牌不会收到任何离场事件。必须在此刻清除所有卡牌实体并重置玩家
         # 可变 tag，只保留 GameEntity 与双方 PlayerEntity 壳，避免残影随从/残影手牌导致槽位错位。
+        state.reset_count += 1
         state.clear_general_choice()
         state.target_choice_id = None
         state.power_options = {}
@@ -621,6 +626,7 @@ def update_state(state, line_info_container):
     elif line_info_container.line_type == LOG_LINE_GENERAL_CHOICE_START:
         state.clear_general_choice()
         state.target_choice_id = None
+        state.general_choice_seq += 1
         state.general_choice_id = line_info_container.info_dict["choice_id"]
 
     elif line_info_container.line_type == LOG_LINE_NON_GENERAL_CHOICE_START:
@@ -651,14 +657,20 @@ def update_state(state, line_info_container):
                 state.clear_general_choice()
             elif state.general_choice_player in (None, player):
                 state.general_choice_player = player
-                state.general_choice_indexes.add(
-                    line_info_container.info_dict["index"])
-                state.general_choice_cards[
-                    line_info_container.info_dict["index"]] = (
-                        line_info_container.info_dict.get("card_id"))
-                state.general_choice_entity_ids[
-                    line_info_container.info_dict["index"]] = (
-                        line_info_container.info_dict.get("entity_id"))
+                choice_idx = line_info_container.info_dict["index"]
+                choice_eid = line_info_container.info_dict.get("entity_id")
+                choice_cid = line_info_container.info_dict.get("card_id")
+                # 回溯（RESET_GAME）后客户端会复用旧实体 id（先发 FULL_ENTITY - Updating ...
+                # CardID=新卡，再发 DebugPrintEntityChoices），但 Choices 括号里仍打印旧卡名/旧 cardId；
+                # 优先以 entity_dict 中已更新的权威 card_id 为准。
+                if choice_eid is not None:
+                    live_ent = state.entity_dict.get(str(choice_eid))
+                    live_cid = getattr(live_ent, "card_id", None) if live_ent is not None else None
+                    if live_cid:
+                        choice_cid = live_cid
+                state.general_choice_indexes.add(choice_idx)
+                state.general_choice_cards[choice_idx] = choice_cid
+                state.general_choice_entity_ids[choice_idx] = choice_eid
             else:
                 state.clear_general_choice()
 

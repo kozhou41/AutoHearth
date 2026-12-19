@@ -57,6 +57,9 @@ def resolve_workspace_roots() -> tuple[Path, Path, Path]:
 
 def resolve_dotnet_cli() -> Optional[str]:
     """Locate the `dotnet` CLI across PATH, DOTNET_ROOT, and `~/.dotnet`."""
+    if runtime := os.getenv("HSHELM_RUNTIME"):
+        cli = Path(runtime) / "dotnet" / ("dotnet.exe" if os.name == "nt" else "dotnet")
+        return str(cli) if cli.is_file() else None
     found = shutil.which("dotnet")
     if found:
         return found

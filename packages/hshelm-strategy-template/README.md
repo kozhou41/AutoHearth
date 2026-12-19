@@ -11,4 +11,4 @@
    ```
 3. **真机直跑或挂载桌面端**：
    - 命令行只读/自动：`uv run hshelm play --strategy . --mode advise`
-   - 桌面端热挂载：在 HearthStoneHelm 作战中枢点击「外部策略 / MCP → 本地目录」选中本目录即可。
+   - 桌面端热挂载：在 HearthStoneHelm **「定时与系统 → 开放 SDK · 外部策略插件 → 管理外部策略」** 选中本目录即可。

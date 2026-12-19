@@ -17,6 +17,7 @@ from hshelm_operator.core.domain.recommendation import ActionKind, ProposedActio
 from hshelm_operator.perception.observation_adapter import (
     game_action_to_proposed_action,
     observation_from_strategy_state,
+    proposed_action_identity_key,
 )
 
 
@@ -154,12 +155,23 @@ class ProtocolEngineBridge:
         if trace.action.type == "CONCEDE":
             self._concede_requested = True
             return []
+        replace_slots: list[int] = []
         if trace.action.replace_slots is not None:
-            return list(trace.action.replace_slots)
-        if trace.action.keep_slots is not None and obs.me is not None:
+            replace_slots = list(trace.action.replace_slots)
+        elif trace.action.keep_slots is not None and obs.me is not None:
             keep = set(trace.action.keep_slots)
-            return [c.slot for c in obs.me.hand if c.slot not in keep]
-        return []
+            replace_slots = [c.slot for c in obs.me.hand if c.slot not in keep]
+        hand = obs.me.hand if obs.me is not None else ()
+        rep_set = set(replace_slots)
+        keep_names = [c.name_zh or c.card_id or f"{c.slot + 1}号位" for c in hand if c.slot not in rep_set]
+        rep_names = [c.name_zh or c.card_id or f"{c.slot + 1}号位" for c in hand if c.slot in rep_set]
+        summary = (
+            f"保留 [{', '.join(keep_names) or '无'}] ｜ 替换 [{', '.join(rep_names)}]"
+            if rep_names
+            else f"全部保留 [{', '.join(keep_names) or '全部'}]"
+        )
+        self._report(f"[策略换牌] {summary}")
+        return replace_slots
 
     def plan(
         self,
@@ -201,14 +213,56 @@ class ProtocolEngineBridge:
             self._report(f"[策略推荐] T{obs.turn} 触发投降：{trace.reason or '策略要求认输'}")
             return [], 0.0
 
-        proposed = game_action_to_proposed_action(trace.action, state)
+        blocked = set(getattr(state, "blocked_action_keys", ()) or ())
+        candidate_actions: list[GameAction] = [trace.action]
+        for cand in trace.candidates:
+            if cand.action is not None and cand.action != trace.action:
+                candidate_actions.append(cand.action)
+
+        proposed: Optional[ProposedAction] = None
+        blocked_first: Optional[ProposedAction] = None
+        for act in candidate_actions:
+            if act.type == "CONCEDE":
+                continue
+            pa = game_action_to_proposed_action(act, state)
+            if pa is None:
+                continue
+            if blocked and pa.action != ActionKind.END_TURN and self.identity_key(state, pa) in blocked:
+                if blocked_first is None:
+                    blocked_first = pa
+                continue
+            proposed = pa
+            break
+
         if proposed is None:
+            if blocked_first is not None:
+                blocked_label = str(blocked_first.raw_instruction or blocked_first.normalized_instruction or "")
+                if obs.phase == "MAIN_ACTION" and is_my_turn:
+                    end_turn = game_action_to_proposed_action(GameAction.end_turn(), state)
+                    if end_turn is not None:
+                        self._report(
+                            f"[策略推荐] T{obs.turn} 推荐动作已被本回合拉黑跳过，安全结束回合：{blocked_label}"
+                        )
+                        return [end_turn], score
+                self._report(
+                    f"[策略推荐] T{obs.turn} 推荐动作已被本回合拉黑跳过，等待下一帧：{blocked_label}"
+                )
+                return [], score
             self._report(f"[策略推荐] T{obs.turn} 动作实体已失效，等待下一帧重算：{trace.action.summary()}")
             return [], score
 
         wr_text = f"（预估胜率 {score * 100:.1f}%）" if trace.winrate is not None else ""
-        reason_text = f" · {trace.reason}" if trace.reason else ""
-        self._report(f"[策略推荐] T{obs.turn} 当前执行：{proposed.raw_instruction}{wr_text}{reason_text}")
+        raw_inst = str(proposed.raw_instruction or "").strip()
+        reason_clean = str(trace.reason or "").strip()
+        if blocked_first is not None:
+            skipped = str(blocked_first.raw_instruction or "").strip()
+            display = f"{raw_inst}{wr_text} · 已跳过拉黑动作「{skipped}」改用备选"
+        elif reason_clean and raw_inst and reason_clean.startswith(raw_inst):
+            display = f"{reason_clean}{wr_text}"
+        else:
+            reason_text = f" · {reason_clean}" if reason_clean else ""
+            display = f"{raw_inst}{wr_text}{reason_text}"
+        self._report(f"[策略推荐] T{obs.turn} 当前执行：{display}")
         return [proposed], score
 
     def joint_plan(self, state: Any, actions: Any, score: Any, box_action: Any) -> Optional[dict[str, Any]]:
@@ -217,14 +271,15 @@ class ProtocolEngineBridge:
     def describe(self, action: Any) -> str:
         return str(getattr(action, "raw_instruction", action))
 
+    @staticmethod
+    def _slot_identity(slot: Any) -> str:
+        if slot is None:
+            return ""
+        return f"{getattr(slot, 'kind', '')}:{getattr(slot, 'owner', '') or ''}:{getattr(slot, 'index', '') or ''}"
+
     def identity_key(self, state: Any, action: Any) -> tuple[Any, ...]:
-        return (
-            getattr(action, "kind", None),
-            getattr(action, "source", None),
-            getattr(action, "target", None),
-            getattr(action, "board_position", None),
-            getattr(action, "choice_index", None),
-        )
+        del state
+        return proposed_action_identity_key(action)
 
     def close(self) -> None:
         self.reset_game()
