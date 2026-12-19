@@ -143,7 +143,8 @@ class RpcBridge {
       child.on('exit', (code, sig) => {
         this.ready = false;
         if (this.proc === child) this.proc = null;
-        failPendingAll(`桌面引擎已退出 (code=${code}, signal=${sig || 'none'})`);
+        const tail = this.stderrBuf ? `\n${this.stderrBuf.slice(-2000)}` : '';
+        failPendingAll(`桌面引擎已退出 (code=${code}, signal=${sig || 'none'})${tail}`);
         if (!settled) {
           settled = true;
           clearTimeout(timer);

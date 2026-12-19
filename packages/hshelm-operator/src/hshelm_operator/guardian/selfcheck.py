@@ -63,9 +63,10 @@ DEPENDENCIES: tuple[dict, ...] = (
         {"imports": ("torch",), "dist": ("torch",),
          "why": "HearthPilot 神经网络推理（Apple Silicon MPS / CPU）"},
     ) if sys.platform == "darwin" else (
-        {"imports": ("win32gui", "win32api", "win32ui", "pywintypes"),
+        {"imports": ("win32gui", "win32api", "pywintypes"),
          "dist": ("pywin32",), "why": "炉石窗口句柄 / 全屏截图 / 系统分辨率"},
-        {"imports": ("keyboard",), "dist": ("keyboard",), "why": "Ctrl+Q 全局热键"},
+        {"imports": ("keyboard",), "dist": ("keyboard",), "metadata_only": True,
+         "why": "Ctrl+Q 全局热键"},
         {"imports": ("torch",), "dist": ("torch",), "metadata_only": True,
          "why": "HearthPilot 神经网络推理"},
     )
@@ -77,7 +78,8 @@ DEPENDENCIES: tuple[dict, ...] = (
     {"imports": ("numpy",), "dist": ("numpy",), "why": "截图像素解析"},
     {"imports": ("PIL",), "dist": ("Pillow",), "why": "图像处理与区域预览"},
     {"imports": ("psutil",), "dist": ("psutil",), "why": "炉石进程存活检测"},
-    {"imports": ("pynput",), "dist": ("pynput",), "why": "鼠标按钮枚举与输入兼容"},
+    {"imports": ("pynput",), "dist": ("pynput",), "metadata_only": sys.platform == "win32",
+     "why": "鼠标按钮枚举与输入兼容"},
     {"imports": ("requests",), "dist": ("Requests",), "why": "卡牌数据下载"},
 )
 

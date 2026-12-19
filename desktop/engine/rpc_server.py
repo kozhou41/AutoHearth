@@ -370,6 +370,12 @@ def serve_stdio() -> int:
         except Exception:
             pass
     sys.stdout = sys.stderr
+    try:
+        import faulthandler
+
+        faulthandler.enable(file=sys.stderr)
+    except Exception:
+        pass
 
     def _send_frame(obj: dict[str, Any]) -> None:
         raw = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
