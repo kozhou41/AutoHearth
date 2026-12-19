@@ -367,7 +367,17 @@ export const ExternalStrategyModal: React.FC<ExternalStrategyModalProps> = ({
                     <Button
                       type="link"
                       size="small"
-                      style={{ paddingLeft: 0, marginTop: 4 }}
+                      style={{
+                        paddingLeft: 0,
+                        marginTop: 4,
+                        maxWidth: '100%',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                        display: 'inline-block',
+                        textAlign: 'left',
+                      }}
+                      title={overview.template_dir}
                       onClick={() => setLocalDirPath(overview.template_dir || '')}
                     >
                       填入内置模板目录：{overview.template_dir}

@@ -366,6 +366,8 @@ function ensureSeededRuntimeWorkspace(seedDir) {
         'desktop/engine/rpc_server.py',
         'desktop/engine/automation.py',
         'desktop/engine/resident.py',
+        'desktop/engine/settings.py',
+        'desktop/engine/state.py',
         'desktop/engine/system.py',
         'packages/hshelm-protocol/src/hshelm_protocol/models.py',
         'packages/hshelm-operator/src/hshelm_operator/actuator/fsm_action.py',

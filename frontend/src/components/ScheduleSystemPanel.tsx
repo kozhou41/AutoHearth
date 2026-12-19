@@ -84,10 +84,21 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
     }
   }, [status, schedDeck]);
 
-  const hpInitRef = useRef(Boolean(pilotInfo));
   useEffect(() => {
-    if (!pilotInfo || hpInitRef.current) return;
-    hpInitRef.current = true;
+    void onRefreshPilot();
+  }, [onRefreshPilot]);
+
+  const lastPilotSyncKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (!pilotInfo) return;
+    const key = [
+      pilotInfo.config?.pilot_root || '',
+      pilotInfo.config?.checkpoint || '',
+      pilotInfo.config?.device || 'auto',
+      String(pilotInfo.config?.ev_rerank_top ?? 4),
+    ].join('|');
+    if (key === lastPilotSyncKeyRef.current) return;
+    lastPilotSyncKeyRef.current = key;
     setHpPilotRoot(pilotInfo.config?.pilot_root || '');
     setHpDevice(pilotInfo.config?.device || 'auto');
     setHpCheckpoint(pilotInfo.config?.checkpoint || '');

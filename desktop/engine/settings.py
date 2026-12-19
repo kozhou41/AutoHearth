@@ -559,9 +559,8 @@ def api_save_hearthpilot(body: Optional[dict[str, Any]] = None) -> dict[str, Any
     reloaded = None
     if body.get("reload") or pilot_root_changed:
         try:
-            from hshelm_operator.actuator import fsm_action
-
-            engine = getattr(fsm_action, "_decision_engine", None)
+            fsm_action = sys.modules.get("hshelm_operator.actuator.fsm_action")
+            engine = getattr(fsm_action, "_decision_engine", None) if fsm_action is not None else None
             if engine is not None:
                 if pilot_root_changed and hasattr(engine, "close"):
                     engine.close()
