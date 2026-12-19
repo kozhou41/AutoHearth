@@ -11,6 +11,7 @@ import {
   Row,
   Select,
   Space,
+  Tag,
   Typography,
 } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
@@ -59,6 +60,7 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
   const [checkingLog, setCheckingLog] = useState(false);
 
   // 3. HearthPilot Engine Config
+  const [hpPilotRoot, setHpPilotRoot] = useState<string>(pilotInfo?.config?.pilot_root || '');
   const [hpDevice, setHpDevice] = useState<string>(pilotInfo?.config?.device || 'auto');
   const [hpCheckpoint, setHpCheckpoint] = useState<string>(pilotInfo?.config?.checkpoint || '');
   const [hpEvTop, setHpEvTop] = useState<number>(pilotInfo?.config?.ev_rerank_top ?? 4);
@@ -86,6 +88,7 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
   useEffect(() => {
     if (!pilotInfo || hpInitRef.current) return;
     hpInitRef.current = true;
+    setHpPilotRoot(pilotInfo.config?.pilot_root || '');
     setHpDevice(pilotInfo.config?.device || 'auto');
     setHpCheckpoint(pilotInfo.config?.checkpoint || '');
     setHpEvTop(pilotInfo.config?.ev_rerank_top ?? 4);
@@ -193,20 +196,46 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
     }
   };
 
-  const handleSaveHearthPilot = async () => {
+  const handlePickPilotRoot = async () => {
+    if (!window.hsDesktop?.pickDirectory) return;
+    try {
+      const picked = await window.hsDesktop.pickDirectory('选择自定义 HearthPilot / 魔改引擎目录');
+      if (picked) {
+        setHpPilotRoot(picked);
+      }
+    } catch {
+      // user canceled
+    }
+  };
+
+  const handleSaveHearthPilot = async (overridePilotRoot?: string) => {
     setSavingHp(true);
     try {
-      const res = await api.saveHearthPilot({
+      const nextPilotRoot =
+        overridePilotRoot !== undefined ? overridePilotRoot.trim() : hpPilotRoot.trim();
+      const res = (await api.saveHearthPilot({
+        pilot_root: nextPilotRoot,
         device: hpDevice,
         checkpoint: hpCheckpoint,
         ev_rerank_top: hpEvTop,
         reload: true,
-      });
+      })) as {
+        ok: boolean;
+        message?: string;
+        error?: string;
+        config?: { pilot_root?: string; checkpoint?: string; device?: string; ev_rerank_top?: number };
+      };
       if (!res.ok) {
         message.error(res.error || '更新推理引擎配置失败');
       } else {
-        message.success('HearthPilot 推理配置已保存并热重载');
-        await onRefreshPilot();
+        if (res.config) {
+          setHpPilotRoot(res.config.pilot_root || '');
+          setHpCheckpoint(res.config.checkpoint || '');
+          setHpDevice(res.config.device || 'auto');
+          setHpEvTop(res.config.ev_rerank_top ?? 4);
+        }
+        message.success(res.message || 'HearthPilot 推理配置已保存并热重载');
+        await Promise.all([onRefreshPilot(), onRefreshStatus()]);
       }
     } catch (err) {
       message.error(err instanceof Error ? err.message : '更新失败');
@@ -407,6 +436,49 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
 
               <Divider style={{ margin: '14px 0' }} />
 
+              <div style={{ marginBottom: 10 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                  }}
+                >
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    引擎源码目录（留空使用内置官方 HearthPilot，可填魔改 Fork 目录以直接训练/加载魔改模型）
+                  </Text>
+                  <Tag
+                    color={pilotInfo?.environment?.is_custom_pilot_root ? 'purple' : 'blue'}
+                    style={{ margin: 0, fontSize: 11 }}
+                  >
+                    {pilotInfo?.environment?.is_custom_pilot_root ? '自定义魔改引擎' : '内置官方引擎'}
+                  </Tag>
+                </div>
+                <Space.Compact style={{ width: '100%', marginTop: 4 }}>
+                  <Input
+                    placeholder="留空 = 使用内置官方 HearthPilot（支持填入魔改 Fork 根目录，如 HSTF 主厨德 训练版）"
+                    value={hpPilotRoot}
+                    onChange={(e) => setHpPilotRoot(e.target.value)}
+                  />
+                  {window.hsDesktop?.pickDirectory && (
+                    <Button icon={<FolderOpen size={14} />} onClick={handlePickPilotRoot}>
+                      浏览
+                    </Button>
+                  )}
+                  {(hpPilotRoot || pilotInfo?.environment?.is_custom_pilot_root) && (
+                    <Button
+                      onClick={() => {
+                        setHpPilotRoot('');
+                        void handleSaveHearthPilot('');
+                      }}
+                    >
+                      恢复内置
+                    </Button>
+                  )}
+                </Space.Compact>
+              </div>
+
               <Row gutter={[12, 12]}>
                 <Col xs={24} sm={11}>
                   <Text type="secondary" style={{ fontSize: 12 }}>
@@ -478,7 +550,7 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
                   type="primary"
                   ghost
                   loading={savingHp}
-                  onClick={handleSaveHearthPilot}
+                  onClick={() => void handleSaveHearthPilot()}
                 >
                   应用并热重载权重
                 </Button>

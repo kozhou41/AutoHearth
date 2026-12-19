@@ -301,10 +301,42 @@ def _find_latest_decks_log() -> Optional[Path]:
     return matches[-1] if matches else None
 
 
+_PILOT_DYNAMIC_MODULES = (
+    "train_autostone",
+    "eval_autostone",
+    "autostone_gpu_server",
+    "decision_client",
+    "power_log_parser",
+    "hs_config",
+    "profiles",
+)
+
+
+def evict_pilot_module_cache(pilot_root: str | Path | None = None) -> None:
+    """Clear cached Python modules loaded from a previous HearthPilot directory.
+
+    Ensures switching between built-in `vendor/HearthPilot` and a custom modded
+    fork directory never mixes incompatible `AutoConfig` / client definitions.
+    """
+    for mod_name in _PILOT_DYNAMIC_MODULES:
+        sys.modules.pop(mod_name, None)
+    if pilot_root:
+        root = Path(pilot_root).expanduser().resolve()
+        for sub in (root / "client", root / "exp"):
+            s = str(sub)
+            if sub.is_dir():
+                if s in sys.path:
+                    sys.path.remove(s)
+                sys.path.insert(0, s)
+
+
 def _ensure_pilot_client_on_path(pilot_root: Path) -> None:
     client_dir = str((pilot_root / "client").resolve())
-    if client_dir not in sys.path:
-        sys.path.insert(0, client_dir)
+    if sys.path and sys.path[0] == client_dir:
+        return
+    if client_dir in sys.path:
+        sys.path.remove(client_dir)
+    sys.path.insert(0, client_dir)
 
 
 def _resolve_dotnet(configured: str = "") -> Optional[str]:
@@ -448,11 +480,13 @@ def probe_hearthpilot_environment(pilot_root: str | Path | None = None) -> dict[
 
     ready = not missing
     ckpt_name = Path(paths["checkpoint"]).name if paths["checkpoint"] else "无"
-    summary = (
-        f"内置就绪（权重 {ckpt_name} · 设备 {torch_device} · .NET {Path(paths['dotnet_bin']).name}）"
-        if ready
-        else "；".join(missing)
+    is_custom_root = Path(paths["pilot_root"]).resolve() != DEFAULT_PILOT_ROOT.resolve()
+    engine_label = (
+        f"自定义引擎就绪（{Path(paths['pilot_root']).name} · 权重 {ckpt_name} · 设备 {torch_device} · .NET {Path(paths['dotnet_bin']).name}）"
+        if is_custom_root
+        else f"内置就绪（权重 {ckpt_name} · 设备 {torch_device} · .NET {Path(paths['dotnet_bin']).name}）"
     )
+    summary = engine_label if ready else "；".join(missing)
     hint = (
         ""
         if ready
@@ -468,6 +502,7 @@ def probe_hearthpilot_environment(pilot_root: str | Path | None = None) -> dict[
         "worker_dll": str(paths["worker_dll"]),
         "dotnet_bin": paths["dotnet_bin"] or "",
         "pilot_root": str(paths["pilot_root"]),
+        "is_custom_pilot_root": is_custom_root,
     }
 
 

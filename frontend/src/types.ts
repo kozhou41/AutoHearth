@@ -717,6 +717,7 @@ export interface HearthPilotEndpointInfo {
     worker_dll: string;
     dotnet_bin: string;
     pilot_root: string;
+    is_custom_pilot_root?: boolean;
   };
   config: {
     pilot_root: string;

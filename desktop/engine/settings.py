@@ -503,25 +503,87 @@ def api_hearthpilot_status() -> dict[str, Any]:
 
 
 def api_save_hearthpilot(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    from hshelm_sim_pilot.planner import probe_hearthpilot_environment
+    from hshelm_sim_pilot.planner import (
+        evict_pilot_module_cache,
+        probe_hearthpilot_environment,
+        resolve_hearthpilot_paths,
+    )
 
     body = body or {}
     allowed = {k: v for k, v in body.items() if k in cfg_mod.DEFAULT_HEARTHPILOT}
+    prev_cfg = cfg_mod.hearthpilot_settings()
+    prev_root = str(prev_cfg.get("pilot_root") or "").strip()
+
+    pilot_root_changed = False
+    if "pilot_root" in allowed:
+        raw_root = str(allowed.get("pilot_root") or "").strip()
+        if raw_root:
+            cand_root = Path(raw_root).expanduser().resolve()
+            if not cand_root.is_dir():
+                return {"ok": False, "error": f"自定义引擎目录不存在：{cand_root}"}
+            if not (cand_root / "exp" / "autostone_advisor_bridge.py").is_file():
+                return {
+                    "ok": False,
+                    "error": f"目录无效：未找到 exp/autostone_advisor_bridge.py（请选择 HearthPilot 或其魔改目录）",
+                }
+            normalized_root = str(cand_root)
+        else:
+            normalized_root = ""
+        allowed["pilot_root"] = normalized_root
+        pilot_root_changed = normalized_root != prev_root
+
+        if pilot_root_changed:
+            # Avoid carrying an incompatible checkpoint path across different Pilot forks.
+            requested_ckpt = str(allowed.get("checkpoint", prev_cfg.get("checkpoint") or "")).strip()
+            if requested_ckpt:
+                target_paths = resolve_hearthpilot_paths(
+                    pilot_root=normalized_root or None,
+                    checkpoint=requested_ckpt,
+                )
+                ckpt_p = Path(target_paths["checkpoint"]) if target_paths.get("checkpoint") else None
+                new_root_dir = Path(target_paths["pilot_root"]).resolve()
+                inside_new_root = False
+                if ckpt_p is not None and ckpt_p.is_file():
+                    try:
+                        ckpt_p.resolve().relative_to(new_root_dir)
+                        inside_new_root = True
+                    except ValueError:
+                        inside_new_root = False
+                if not inside_new_root:
+                    allowed["checkpoint"] = ""
+
     saved = cfg_mod.save_hearthpilot_settings(allowed)
+    if pilot_root_changed:
+        evict_pilot_module_cache(saved.get("pilot_root") or None)
+
     reloaded = None
-    if body.get("reload"):
+    if body.get("reload") or pilot_root_changed:
         try:
             from hshelm_operator.actuator import fsm_action
 
             engine = getattr(fsm_action, "_decision_engine", None)
             if engine is not None:
-                reloaded = engine.reload_checkpoint(saved.get("checkpoint") or None)
+                if pilot_root_changed and hasattr(engine, "close"):
+                    engine.close()
+                    fsm_action._decision_engine = None
+                    reloaded = "engine_reset_for_new_pilot_root"
+                elif hasattr(engine, "reload_checkpoint"):
+                    reloaded = engine.reload_checkpoint(saved.get("checkpoint") or None)
         except Exception as exc:
             return {"ok": False, "error": f"热重载模型失败：{exc}", "config": saved}
+
+    env = probe_hearthpilot_environment()
+    if pilot_root_changed:
+        label = Path(saved["pilot_root"]).name if saved.get("pilot_root") else "内置官方 HearthPilot"
+        msg = f"已切换引擎目录至「{label}」，并自动匹配该目录权重"
+        state.log("SYS", msg)
+    else:
+        msg = "HearthPilot 推理配置已保存并热重载"
     return {
         "ok": True,
+        "message": msg,
         "config": saved,
-        "environment": probe_hearthpilot_environment(),
+        "environment": env,
         "reloaded": reloaded,
     }
 

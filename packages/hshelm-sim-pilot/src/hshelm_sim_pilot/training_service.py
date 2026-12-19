@@ -301,8 +301,17 @@ def _validate_checkpoint_file(pt_path: Path) -> dict[str, Any]:
     """Verify `.pt` file is a genuine, compatible HearthPilot AutoStoneNet checkpoint."""
     if not pt_path.is_file() or pt_path.stat().st_size < 1024:
         raise ValueError("权重文件不存在或文件体积异常。")
-    exp_dir = str(resolve_hearthpilot_paths()["exp_dir"])
-    if exp_dir not in sys.path:
+    paths = resolve_hearthpilot_paths()
+    exp_dir = str(Path(paths["exp_dir"]).resolve())
+    loaded_mod = sys.modules.get("train_autostone")
+    loaded_file = getattr(loaded_mod, "__file__", "") if loaded_mod is not None else ""
+    if loaded_file and str(Path(loaded_file).resolve().parent) != exp_dir:
+        from hshelm_sim_pilot.planner import evict_pilot_module_cache
+
+        evict_pilot_module_cache(paths["pilot_root"])
+    if not sys.path or sys.path[0] != exp_dir:
+        if exp_dir in sys.path:
+            sys.path.remove(exp_dir)
         sys.path.insert(0, exp_dir)
     try:
         from train_autostone import load_checkpoint
