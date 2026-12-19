@@ -1,3 +1,25 @@
+:root.hs-theme-updating,
+:root.hs-theme-updating *,
+:root.hs-theme-updating *::before,
+:root.hs-theme-updating *::after {
+  transition: none !important;
+}
+
+:root.hs-theme-reveal::view-transition-old(root),
+:root.hs-theme-reveal::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+:root.hs-theme-reveal::view-transition-new(root) {
+  animation: hs-theme-expand 350ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+@keyframes hs-theme-expand {
+  from { clip-path: circle(0 at var(--hs-reveal-origin)); }
+  to { clip-path: circle(var(--hs-reveal-radius) at var(--hs-reveal-origin)); }
+}
+
 :root {
   --hs-font-sans: 'Plus Jakarta Sans', 'Geist', 'PingFang SC', 'Hiragino Sans GB', -apple-system, BlinkMacSystemFont, sans-serif;
   --hs-font-mono: 'JetBrains Mono', 'SF Mono', Menlo, Monaco, Consolas, monospace;

@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   App as AntdApp,
   Button,
@@ -48,6 +49,12 @@ dayjs.locale('zh-cn');
 type NavTab = 'cockpit' | 'training' | 'surrender' | 'human' | 'system' | 'about';
 
 const THEME_STORAGE_KEY = 'hs_mac_pilot_theme_mode';
+const THEME_COOLDOWN_MS = 1000;
+
+function isDarkMode(mode: ThemeMode) {
+  if (mode !== 'system') return mode === 'dark';
+  return typeof window === 'undefined' || !window.matchMedia || window.matchMedia('(prefers-color-scheme: dark)').matches;
+}
 
 function InnerShell({
   themeMode,
@@ -56,7 +63,7 @@ function InnerShell({
   onSyncServerTheme,
 }: {
   themeMode: ThemeMode;
-  setThemeMode: (m: ThemeMode) => void;
+  setThemeMode: (m: ThemeMode, fromMenu?: boolean) => void;
   resolvedDark: boolean;
   onSyncServerTheme: (m: ThemeMode | null | undefined) => void;
 }) {
@@ -367,43 +374,47 @@ function InnerShell({
         {/* Right: Light / Dark / System Theme Switcher + Global Emergency Stop */}
         <Space size={10} className="hs-no-drag">
 
-          <Segmented
-            size="small"
-            value={themeMode}
-            onChange={(v) => setThemeMode(v as ThemeMode)}
-            options={[
-              {
-                value: 'light',
-                label: (
-                  <Tooltip title={`亮色模式（切换 ${themeShortcutLabel}）`}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', padding: '2px 3px' }}>
-                      <Sun size={15} weight={themeMode === 'light' ? 'fill' : 'regular'} />
-                    </span>
-                  </Tooltip>
-                ),
-              },
-              {
-                value: 'dark',
-                label: (
-                  <Tooltip title={`暗色模式（切换 ${themeShortcutLabel}）`}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', padding: '2px 3px' }}>
-                      <Moon size={15} weight={themeMode === 'dark' ? 'fill' : 'regular'} />
-                    </span>
-                  </Tooltip>
-                ),
-              },
-              {
-                value: 'system',
-                label: (
-                  <Tooltip title="跟随系统外观">
-                    <span style={{ display: 'inline-flex', alignItems: 'center', padding: '2px 3px' }}>
-                      <Desktop size={15} weight={themeMode === 'system' ? 'fill' : 'regular'} />
-                    </span>
-                  </Tooltip>
-                ),
-              },
-            ]}
-          />
+          {/* Keep the theme indicator at its final position in the view transition snapshot. */}
+          <ConfigProvider theme={{ token: { motion: false } }}>
+            <Segmented
+              size="small"
+              className="hs-theme-picker"
+              value={themeMode}
+              onChange={(v) => setThemeMode(v as ThemeMode)}
+              options={[
+                {
+                  value: 'light',
+                  label: (
+                    <Tooltip title={`亮色模式（切换 ${themeShortcutLabel}）`}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', padding: '2px 3px' }}>
+                        <Sun data-mode="light" size={15} weight={themeMode === 'light' ? 'fill' : 'regular'} />
+                      </span>
+                    </Tooltip>
+                  ),
+                },
+                {
+                  value: 'dark',
+                  label: (
+                    <Tooltip title={`暗色模式（切换 ${themeShortcutLabel}）`}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', padding: '2px 3px' }}>
+                        <Moon data-mode="dark" size={15} weight={themeMode === 'dark' ? 'fill' : 'regular'} />
+                      </span>
+                    </Tooltip>
+                  ),
+                },
+                {
+                  value: 'system',
+                  label: (
+                    <Tooltip title="跟随系统外观">
+                      <span style={{ display: 'inline-flex', alignItems: 'center', padding: '2px 3px' }}>
+                        <Desktop data-mode="system" size={15} weight={themeMode === 'system' ? 'fill' : 'regular'} />
+                      </span>
+                    </Tooltip>
+                  ),
+                },
+              ]}
+            />
+          </ConfigProvider>
 
           <Tooltip title={`立即中止一切鼠标动作、挂机线程与定时任务（快捷键 ${stopShortcutLabel}）`}>
             <Button
@@ -586,25 +597,75 @@ export const App: React.FC = () => {
   const [themeMode, setThemeModeState] = useState<ThemeMode>(initialThemeRef.current.mode);
   const userTouchedThemeRef = useRef<boolean>(false);
 
-  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return true;
-    return window.matchMedia('(prefers-color-scheme: dark)').matches;
-  });
+  // Only the displayed palette waits for the view transition snapshot.
+  const [resolvedDark, setResolvedDark] = useState(() => isDarkMode(themeMode));
 
-  useEffect(() => {
-    if (!window.matchMedia) return;
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const handler = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
-    mq.addEventListener('change', handler);
-    return () => mq.removeEventListener('change', handler);
+  const activeTransition = useRef<ViewTransition | null>(null);
+  const themeCooldownUntil = useRef(0);
+  const systemReveal = useRef<{ origin: DOMRect; expires: number } | null>(null);
+  const clearTransition = useCallback(() => {
+    activeTransition.current = null;
+    const root = document.documentElement;
+    root.classList.remove('hs-theme-reveal');
+    root.style.removeProperty('--hs-reveal-origin');
+    root.style.removeProperty('--hs-reveal-radius');
   }, []);
 
-  const resolvedDark = themeMode === 'system' ? systemPrefersDark : themeMode === 'dark';
+  const cancelTransition = useCallback(() => {
+    if (!activeTransition.current) return;
+    activeTransition.current.skipTransition();
+    clearTransition();
+  }, [clearTransition]);
+
+  const changeAppearance = useCallback((dark: boolean, origin?: DOMRect) => {
+    cancelTransition();
+    if (!document.startViewTransition || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      flushSync(() => setResolvedDark(dark));
+      return;
+    }
+
+    const root = document.documentElement;
+    if (origin) {
+      const x = origin.left + origin.width / 2;
+      const y = origin.top + origin.height / 2;
+      const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+      root.style.setProperty('--hs-reveal-origin', `${x}px ${y}px`);
+      root.style.setProperty('--hs-reveal-radius', `${radius}px`);
+    }
+    root.classList.toggle('hs-theme-reveal', Boolean(origin));
+    const transition = document.startViewTransition(() => {
+      // A skipped transition can still invoke its update callback.
+      if (activeTransition.current === transition) flushSync(() => setResolvedDark(dark));
+    });
+    activeTransition.current = transition;
+    void transition.ready.catch((error: unknown) => {
+      if (error instanceof DOMException && error.name === 'AbortError' && activeTransition.current !== transition) {
+        return;
+      }
+      console.error('主题过渡准备失败', error);
+    });
+    void transition.finished
+      .catch((error: unknown) => console.error('主题更新失败', error))
+      .finally(() => {
+        if (activeTransition.current === transition) clearTransition();
+      });
+  }, [cancelTransition, clearTransition]);
+
+  useLayoutEffect(() => {
+    if (themeMode !== 'system' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const handler = (e: MediaQueryListEvent) => {
+      const pending = systemReveal.current;
+      systemReveal.current = null;
+      const origin = pending && performance.now() < pending.expires ? pending.origin : undefined;
+      changeAppearance(e.matches, origin);
+    };
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }, [themeMode, changeAppearance]);
 
   const persistThemeEverywhere = useCallback(
-    (next: ThemeMode, syncServer = true) => {
-      const nextDark = next === 'system' ? systemPrefersDark : next === 'dark';
-      setThemeModeState(next);
+    (next: ThemeMode, nextDark: boolean, syncServer = true) => {
       try {
         localStorage.setItem(THEME_STORAGE_KEY, next);
       } catch {
@@ -618,15 +679,34 @@ export const App: React.FC = () => {
         });
       }
     },
-    [systemPrefersDark]
+    []
   );
 
   const setThemeMode = useCallback(
-    (next: ThemeMode) => {
+    (next: ThemeMode, fromMenu = false) => {
+      const now = performance.now();
+      if (next === themeMode || now < themeCooldownUntil.current) return;
+      themeCooldownUntil.current = now + THEME_COOLDOWN_MS;
+
       userTouchedThemeRef.current = true;
-      persistThemeEverywhere(next, true);
+      systemReveal.current = null;
+      const picker = document.querySelector('.hs-theme-picker');
+      const target = fromMenu ? picker : picker?.querySelector(`[data-mode="${next}"]`);
+      const origin = target?.getBoundingClientRect();
+      const nextDark = isDarkMode(next);
+      setThemeModeState(next);
+      if (nextDark === resolvedDark) {
+        cancelTransition();
+        // Electron reports the forced palette until nativeTheme switches back to system.
+        if (next === 'system' && window.hsDesktop?.isElectron && origin) {
+          systemReveal.current = { origin, expires: performance.now() + 1000 };
+        }
+      } else {
+        changeAppearance(nextDark, origin);
+      }
+      persistThemeEverywhere(next, nextDark);
     },
-    [persistThemeEverywhere]
+    [cancelTransition, changeAppearance, persistThemeEverywhere, resolvedDark, themeMode]
   );
 
   const handleSyncServerTheme = useCallback(
@@ -636,7 +716,10 @@ export const App: React.FC = () => {
         if (!initialThemeRef.current?.hadLocal || serverMode !== themeMode) {
           // If user never had localStorage on this origin (e.g. port change or new build), restore from ui_config.json!
           if (!initialThemeRef.current?.hadLocal) {
-            persistThemeEverywhere(serverMode, false);
+            const dark = isDarkMode(serverMode);
+            setThemeModeState(serverMode);
+            setResolvedDark(dark);
+            persistThemeEverywhere(serverMode, dark, false);
           } else {
             // Local/Electron preference exists -> push it to ui_config.json so disk & browser stay 100% unified
             void api.saveThemeMode(themeMode).catch(() => {});
@@ -650,19 +733,24 @@ export const App: React.FC = () => {
     [persistThemeEverywhere, themeMode]
   );
 
-  useEffect(() => {
-    document.documentElement.setAttribute('data-theme', resolvedDark ? 'dark' : 'light');
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.classList.add('hs-theme-updating');
+    root.dataset.theme = resolvedDark ? 'dark' : 'light';
+    // Commit the palette before restoring component hover and focus transitions.
+    void root.offsetWidth;
+    root.classList.remove('hs-theme-updating');
     window.hsDesktop?.notifyThemeChanged?.(resolvedDark);
   }, [resolvedDark]);
 
   // Allow Electron native menu shortcut to toggle Light/Dark mode seamlessly
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onMenuToggle = () => {
-      setThemeMode(resolvedDark ? 'light' : 'dark');
+      setThemeMode(isDarkMode(themeMode) ? 'light' : 'dark', true);
     };
     window.addEventListener('hs-toggle-theme', onMenuToggle);
     return () => window.removeEventListener('hs-toggle-theme', onMenuToggle);
-  }, [resolvedDark, setThemeMode]);
+  }, [themeMode, setThemeMode]);
 
   return (
     <ConfigProvider
