@@ -175,6 +175,12 @@ def test_portable_zip_load_empty_edges_and_service_lifecycle(tmp_path):
     # Verify adapter handles empty actions / empty played / empty deck / empty tok cleanly
     adapter, vocab = load_portable_model(zip_path, device="cpu")
     assert len(vocab) == 4
+    # Regression guard: upstream `autostone_gpu_server.InferenceWorker` uses `(model, vocab_size, cfg, ...)` as dict key
+    batch_key = (adapter, len(vocab), adapter.config, 1, frozenset(), None, 1)
+    assert hash(batch_key) is not None
+    assert {batch_key: ["ok"]}[batch_key] == ["ok"]
+    adapter.config.mask_eot_dead_features = True
+    assert adapter.config.mask_eot_dead_features is True
     empty_batch = {
         "dense": torch.randn(3, 8),
         "deck": torch.zeros(3, 0, dtype=torch.long),

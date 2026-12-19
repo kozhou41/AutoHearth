@@ -21,7 +21,6 @@ from pathlib import Path
 import sys
 from threading import Thread
 import time
-from types import SimpleNamespace
 from typing import Any, Optional
 import zipfile
 
@@ -34,17 +33,31 @@ PORTABLE_FORMAT_VERSION = "hshelm.portable_autostone.v1"
 # Keys synced into `portable_model.json["config"]` so upstream `autostone_gpu_server`
 # and C# `AutoStoneGpuClient` receive exact protocol dimensions and masking flags.
 _CONFIG_EXPORT_KEYS = (
-    "arch_version",
+    "sem_dim",
+    "emb_dim",
     "d_model",
+    "n_heads",
+    "ffn_dim",
+    "history_layers",
+    "state_layers",
+    "n_plan_tokens",
+    "policy_hidden",
+    "value_hidden",
+    "dropout",
+    "value_dropout",
+    "max_events",
     "dense_dim",
     "tok_attr_dim",
     "max_comp",
-    "max_events",
-    "history_mode",
+    "event_delta_dim",
+    "ev_type_vocab",
+    "use_omniscient_critic",
+    "arch_version",
     "use_delta_head",
     "delta_arch",
-    "use_clock_head",
     "mask_eot_dead_features",
+    "use_clock_head",
+    "history_mode",
     "eot_mask_version",
 )
 
@@ -134,19 +147,44 @@ def _move_exported_program(ep: Any, device: str | torch.device) -> nn.Module:
     return mod
 
 
-def _cfg_namespace(raw_cfg: dict[str, Any]) -> SimpleNamespace:
-    return SimpleNamespace(
-        arch_version=int(raw_cfg.get("arch_version", 3)),
+class _PortableModelConfig:
+    """Hashable, mutable config matching upstream `AutoStoneConfig` for `InferenceWorker` batch keys."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.__dict__.update(kwargs)
+
+    def __repr__(self) -> str:
+        items = ", ".join(f"{k}={v!r}" for k, v in self.__dict__.items())
+        return f"_PortableModelConfig({items})"
+
+
+def _cfg_namespace(raw_cfg: dict[str, Any]) -> _PortableModelConfig:
+    return _PortableModelConfig(
+        sem_dim=int(raw_cfg.get("sem_dim", 256)),
+        emb_dim=int(raw_cfg.get("emb_dim", 256)),
         d_model=int(raw_cfg.get("d_model", 256)),
+        n_heads=int(raw_cfg.get("n_heads", 8)),
+        ffn_dim=int(raw_cfg.get("ffn_dim", 1024)),
+        history_layers=int(raw_cfg.get("history_layers", 3)),
+        state_layers=int(raw_cfg.get("state_layers", 3)),
+        n_plan_tokens=int(raw_cfg.get("n_plan_tokens", 2)),
+        policy_hidden=int(raw_cfg.get("policy_hidden", 256)),
+        value_hidden=int(raw_cfg.get("value_hidden", 192)),
+        dropout=float(raw_cfg.get("dropout", 0.10)),
+        value_dropout=float(raw_cfg.get("value_dropout", 0.30)),
+        max_events=int(raw_cfg.get("max_events", 256)),
         dense_dim=int(raw_cfg.get("dense_dim", 128)),
         tok_attr_dim=int(raw_cfg.get("tok_attr_dim", 44)),
         max_comp=int(raw_cfg.get("max_comp", 6)),
-        max_events=int(raw_cfg.get("max_events", 256)),
-        history_mode=str(raw_cfg.get("history_mode", "none") or "none"),
+        event_delta_dim=int(raw_cfg.get("event_delta_dim", 6)),
+        ev_type_vocab=int(raw_cfg.get("ev_type_vocab", 16)),
+        use_omniscient_critic=bool(raw_cfg.get("use_omniscient_critic", True)),
+        arch_version=int(raw_cfg.get("arch_version", 3)),
         use_delta_head=bool(raw_cfg.get("use_delta_head", False)),
         delta_arch=int(raw_cfg.get("delta_arch", 1)),
-        use_clock_head=bool(raw_cfg.get("use_clock_head", False)),
         mask_eot_dead_features=bool(raw_cfg.get("mask_eot_dead_features", False)),
+        use_clock_head=bool(raw_cfg.get("use_clock_head", False)),
+        history_mode=str(raw_cfg.get("history_mode", "none") or "none"),
         eot_mask_version=int(raw_cfg.get("eot_mask_version", 1)),
     )
 
@@ -247,7 +285,7 @@ class PortableAutoStoneAdapter:
         pv_module: nn.Module,
         delta_module: Optional[nn.Module],
         clock_module: Optional[nn.Module],
-        cfg: SimpleNamespace,
+        cfg: _PortableModelConfig,
         has_delta_xattn: bool,
         device: torch.device,
     ) -> None:
@@ -463,7 +501,7 @@ def load_portable_model(
 
 
 def _make_dummy_tensors(
-    cfg: SimpleNamespace,
+    cfg: _PortableModelConfig,
     vocab_size: int,
     *,
     bsz: int,

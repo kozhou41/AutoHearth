@@ -3892,11 +3892,10 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
             onChange={(e) => {
               const f = e.target.files?.[0] || null;
               setImportFile(f);
-              if (f && !importCustomName) {
+              if (f && !importCustomName && !/\.zip$/i.test(f.name)) {
                 setImportCustomName(
                   f.name
-                    .replace(/\.(pt|zip)$/i, '')
-                    .replace(/-backup-\d{8}-\d{6}$/i, '')
+                    .replace(/\.pt$/i, '')
                     .slice(0, 64)
                 );
               }
