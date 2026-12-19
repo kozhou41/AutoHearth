@@ -90,8 +90,8 @@ help:
 # Testing & Web Build
 # ----------------------------------------------------------------------
 test-py:
-	@echo "🧪 Running Python unit tests..."
-	uv run --no-sync pytest -q
+	@echo "🧪 Running Python unit tests (all SDK packages + template + app regression suite)..."
+	uv run --no-sync pytest packages/hshelm-protocol/tests packages/hshelm-strategies/tests packages/hshelm-sim-pilot/tests packages/hshelm-operator/tests packages/hshelm-strategy-template/tests tests -q
 
 test-fe:
 	@echo "🧪 Running Frontend & Desktop unit tests..."

@@ -7,13 +7,16 @@ import type {
   EnvStatusResponse,
   EvaluationJobStatus,
   EvaluationJobSummary,
+  ExternalPluginItem,
   HearthPilotEndpointInfo,
   HumanLikeConfig,
   LogEntry,
   LogPage,
   MacPermissionsState,
   ManagedModelItem,
+  McpHostingState,
   PairedEvaluationReport,
+  PluginsOverviewResponse,
   RankStopConfig,
   RegionsPreviewResponse,
   ResidentConfig,
@@ -733,4 +736,61 @@ export const api = {
 
   modelBackupUrl: (modelId: string): string =>
     `${baseUrl()}/api/models/backup?id=${encodeURIComponent(modelId)}`,
+
+  getPlugins: () => requestJson<PluginsOverviewResponse>('/api/plugins'),
+
+  mountLocalPluginDir: (path: string, activate = true) =>
+    requestJson<PluginsOverviewResponse>('/api/plugins/mount_dir', {
+      method: 'POST',
+      body: JSON.stringify({ path, activate }),
+    }),
+
+  importPluginZip: async (file: File, activate = true): Promise<PluginsOverviewResponse> => {
+    const base = baseUrl();
+    const qs = new URLSearchParams({ filename: file.name, activate: activate ? '1' : '0' });
+    const buf = await file.arrayBuffer();
+    const res = await fetch(`${base}/api/plugins/import_zip?${qs.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: buf,
+    });
+    const text = await res.text();
+    try {
+      return (text ? JSON.parse(text) : { ok: false, plugins: [], builtin_rules: [] }) as PluginsOverviewResponse;
+    } catch {
+      return { ok: false, error: `导入插件响应解析失败 (${res.status})`, plugins: [], builtin_rules: [] };
+    }
+  },
+
+  mountRemoteHttpPlugin: (payload: {
+    id: string;
+    name: string;
+    url: string;
+    timeout_ms?: number;
+    deck_name?: string;
+    deck_code?: string;
+    activate?: boolean;
+  }) =>
+    requestJson<PluginsOverviewResponse>('/api/plugins/mount_http', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  reloadPlugin: (key: string) =>
+    requestJson<ApiResult & { plugin?: ExternalPluginItem }>('/api/plugins/reload', {
+      method: 'POST',
+      body: JSON.stringify({ key }),
+    }),
+
+  removePlugin: (key: string, deleteFiles = true) =>
+    requestJson<PluginsOverviewResponse>('/api/plugins/remove', {
+      method: 'POST',
+      body: JSON.stringify({ key, delete_files: deleteFiles }),
+    }),
+
+  saveMcpConfig: (patch: Partial<McpHostingState>) =>
+    requestJson<PluginsOverviewResponse>('/api/mcp/config', {
+      method: 'POST',
+      body: JSON.stringify(patch),
+    }),
 };

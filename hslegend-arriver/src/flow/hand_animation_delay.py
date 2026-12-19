@@ -1,5 +1,5 @@
-"""Compatibility shim for application hand-animation timing."""
+"""Compatibility shim — canonical module lives in `hshelm_operator.actuator.flow.hand_animation_delay`."""
+import sys as _sys
+import hshelm_operator.actuator.flow.hand_animation_delay as _target
 
-from hslegend.application.hand_animation import HandAnimationDelay
-
-__all__ = ["HandAnimationDelay"]
+_sys.modules[__name__] = _target

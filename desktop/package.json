@@ -82,6 +82,24 @@
         ]
       },
       {
+        "from": "../packages",
+        "to": "backend/packages",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**/*",
+          "!**/*.py[cod]",
+          "!**/.pytest_cache/**/*",
+          "!**/.venv/**/*",
+          "!**/bin/**/*",
+          "!**/obj/**/*",
+          "!**/*.egg-info",
+          "!**/*.egg-info/**/*",
+          "!**/*.pt",
+          "!**/*.jsonl.zst",
+          "!**/.DS_Store"
+        ]
+      },
+      {
         "from": "../scripts",
         "to": "backend/scripts",
         "filter": [

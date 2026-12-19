@@ -28,18 +28,28 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-#: 仓库根下的源码目录（``src/hslegend/...``）。
-SRC_DIR = Path(__file__).resolve().parent / "src"
+#: 仓库根下的源码目录（``src/hslegend/...``）与 workspace SDK 包目录（``packages/*/src``）。
+ARRIVER_DIR = Path(__file__).resolve().parent
+SRC_DIR = ARRIVER_DIR / "src"
+PACKAGES_DIR = ARRIVER_DIR.parent / "packages"
 
 
 def ensure_src_on_path() -> bool:
-    """把 ``src/`` 插到 ``sys.path`` 最前面；目录不存在则返回 False（不报错）。"""
-    if not SRC_DIR.is_dir():
-        return False
-    path = str(SRC_DIR)
-    if path not in sys.path:
-        sys.path.insert(0, path)
-    return True
+    """把 ``src/`` 与 ``packages/*/src`` 插到 ``sys.path`` 最前面；目录不存在则返回 False（不报错）。"""
+    added = False
+    if PACKAGES_DIR.is_dir():
+        for pkg_src in sorted(PACKAGES_DIR.glob("*/src")):
+            if pkg_src.is_dir():
+                p = str(pkg_src)
+                if p not in sys.path:
+                    sys.path.insert(0, p)
+                added = True
+    if SRC_DIR.is_dir():
+        path = str(SRC_DIR)
+        if path not in sys.path:
+            sys.path.insert(0, path)
+        added = True
+    return added
 
 
 ensure_src_on_path()

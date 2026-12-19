@@ -28,6 +28,7 @@ import {
   GameController,
   MagnifyingGlass,
   Play,
+  PlugsConnected,
   Robot,
   ShieldWarning,
   Sparkle,
@@ -39,6 +40,7 @@ import {
   Warning,
 } from '@phosphor-icons/react';
 import { api, detectHostPlatform, forceStopAutomation } from '../api';
+import { ExternalStrategyModal } from './ExternalStrategyModal';
 import { parseLatestStrategy, type matchView } from '../matchView';
 import {
   HS_CLASSES,
@@ -107,9 +109,22 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
   const supportsBox = Boolean(
     !isMac && status?.strategy_options?.some((item) => item.key === 'hsbox')
   );
-  const [decisionMode, setDecisionMode] = useState<'box_ocr' | 'box_dom' | 'hearthpilot'>(
-    isMac || pilotSelected ? 'hearthpilot' : serverKey === 'hsbox' && status?.box_dom?.enabled ? 'box_dom' : 'box_ocr'
+  const isSdkStrategyKey = (k: string) =>
+    k === 'mcp:agent' || k.startsWith('rule:') || k.startsWith('ext:') || k.startsWith('http:');
+  const sdkServerSelected = isSdkStrategyKey(serverKey);
+  const [decisionMode, setDecisionMode] = useState<'box_ocr' | 'box_dom' | 'hearthpilot' | 'sdk'>(
+    sdkServerSelected
+      ? 'sdk'
+      : isMac || pilotSelected
+      ? 'hearthpilot'
+      : serverKey === 'hsbox' && status?.box_dom?.enabled
+      ? 'box_dom'
+      : 'box_ocr'
   );
+  const [selectedSdkKey, setSelectedSdkKey] = useState<string>(
+    sdkServerSelected ? serverKey : 'rule:tempo'
+  );
+  const [extModalOpen, setExtModalOpen] = useState<boolean>(false);
   const [regionModalOpen, setRegionModalOpen] = useState(false);
   const [regionLoading, setRegionLoading] = useState(false);
   const [regionPreview, setRegionPreview] = useState<RegionsPreviewResponse | null>(null);
@@ -119,16 +134,19 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
   const [pickedModelId, setPickedModelId] = useState<string>('');
   const [switchingModelBusy, setSwitchingModelBusy] = useState<'apply' | 'revert' | null>(null);
   const boxSelected = supportsBox && (decisionMode === 'box_ocr' || decisionMode === 'box_dom');
-  const startStrategy = boxSelected ? 'hsbox' : selectedDeck;
+  const sdkSelected = decisionMode === 'sdk';
+  const startStrategy = boxSelected ? 'hsbox' : sdkSelected ? selectedSdkKey : selectedDeck;
 
   useEffect(() => {
-    if (isMac) {
-      setDecisionMode('hearthpilot');
-    }
     if (!isMac && serverKey === 'hsbox') {
       setDecisionMode(status?.box_dom?.enabled ? 'box_dom' : 'box_ocr');
+    } else if (isSdkStrategyKey(serverKey)) {
+      setSelectedSdkKey(serverKey);
+      setDecisionMode('sdk');
     } else if (serverKey.startsWith('hearthpilot:')) {
       setSelectedDeck(serverKey);
+      setDecisionMode('hearthpilot');
+    } else if (isMac) {
       setDecisionMode('hearthpilot');
     }
   }, [isMac, serverKey, status?.box_dom?.enabled]);
@@ -136,6 +154,14 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
   const strategyOptions = useMemo(() => {
     return (status?.strategy_options || []).filter((o) => o.key.startsWith('hearthpilot:'));
   }, [status?.strategy_options]);
+
+  const sdkStrategyOptions = useMemo(() => {
+    return (status?.strategy_options || []).filter((o) => isSdkStrategyKey(o.key));
+  }, [status?.strategy_options]);
+
+  const currentSdkOption = useMemo(() => {
+    return sdkStrategyOptions.find((o) => o.key === selectedSdkKey) || null;
+  }, [sdkStrategyOptions, selectedSdkKey]);
 
   const filteredDecks = useMemo(() => {
     if (classFilter === 'ALL') return strategyOptions;
@@ -147,9 +173,12 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
   }, [strategyOptions, selectedDeck]);
 
   const currentDeckCleanName = useMemo(() => {
+    if (sdkSelected) {
+      return currentSdkOption?.label || selectedSdkKey || '开放 SDK 策略';
+    }
     if (!currentDeckOption) return '未选择套牌';
     return currentDeckOption.label.replace(/^HearthPilot\s*·\s*/, '').trim();
-  }, [currentDeckOption]);
+  }, [sdkSelected, currentSdkOption, selectedSdkKey, currentDeckOption]);
 
   const handleSelectDeck = async (nextKey: string) => {
     if (advising) return;
@@ -160,6 +189,9 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
       } else {
         if (nextKey === 'hsbox') {
           setDecisionMode(status?.box_dom?.enabled ? 'box_dom' : 'box_ocr');
+        } else if (isSdkStrategyKey(nextKey)) {
+          setDecisionMode('sdk');
+          setSelectedSdkKey(nextKey);
         } else {
           setDecisionMode('hearthpilot');
           setSelectedDeck(nextKey);
@@ -172,8 +204,9 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
     }
   };
 
-  const handleSelectDecisionMode = async (nextMode: 'box_ocr' | 'box_dom' | 'hearthpilot') => {
-    if (isMac || isRunning || advising || busyAction) return;
+  const handleSelectDecisionMode = async (nextMode: 'box_ocr' | 'box_dom' | 'hearthpilot' | 'sdk') => {
+    if (isRunning || advising || busyAction) return;
+    if (isMac && (nextMode === 'box_ocr' || nextMode === 'box_dom')) return;
     setBusyAction('switch_mode');
     try {
       if (nextMode === 'box_ocr' || nextMode === 'box_dom') {
@@ -192,6 +225,17 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
         message.success(
           domEnabled ? '已切换至「盒子 DOM」模式' : '已切换至「盒子 OCR」模式'
         );
+        await onRefreshStatus();
+      } else if (nextMode === 'sdk') {
+        const targetSdk = selectedSdkKey || sdkStrategyOptions[0]?.key || 'rule:tempo';
+        const res = await api.saveStrategy(targetSdk);
+        if (!res.ok) {
+          message.error(res.error || '切换到开放 SDK 模式失败');
+          return;
+        }
+        setSelectedSdkKey(targetSdk);
+        setDecisionMode('sdk');
+        message.success('已切换至「开放 SDK / 外部策略 / MCP」模式');
         await onRefreshStatus();
       } else {
         setDecisionMode('hearthpilot');
@@ -684,27 +728,64 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                   <Brain size={14} weight="bold" style={{ color: 'var(--hs-accent)' }} />
                   <span>决策模式</span>
                 </div>
-                <Tooltip title={isMac ? 'macOS 仅支持 HearthPilot 模式' : undefined}>
+                <Space size={8} wrap>
                   <Select
                     aria-label="决策模式"
-                    value={isMac ? 'hearthpilot' : decisionMode}
-                    disabled={isMac || isRunning || advising || Boolean(busyAction)}
-                    style={{ minWidth: 210, flex: '1 1 210px', maxWidth: 280 }}
+                    value={decisionMode}
+                    disabled={isRunning || advising || Boolean(busyAction)}
+                    style={{ minWidth: 210, maxWidth: 260 }}
                     options={[
                       { value: 'box_ocr', label: '盒子 OCR', disabled: isMac },
                       { value: 'box_dom', label: '盒子 DOM', disabled: isMac },
                       { value: 'hearthpilot', label: 'HearthPilot' },
+                      { value: 'sdk', label: '开放 SDK / 外部策略 / MCP' },
                     ]}
                     onChange={(value) =>
                       void handleSelectDecisionMode(
-                        value as 'box_ocr' | 'box_dom' | 'hearthpilot'
+                        value as 'box_ocr' | 'box_dom' | 'hearthpilot' | 'sdk'
                       )
                     }
                   />
-                </Tooltip>
+                  <Button
+                    icon={<PlugsConnected size={14} weight="bold" />}
+                    onClick={() => setExtModalOpen(true)}
+                  >
+                    外部策略 / MCP
+                  </Button>
+                </Space>
               </div>
 
-            {boxSelected ? (
+            {sdkSelected ? (
+              <div
+                style={{
+                  padding: '14px 16px',
+                  borderRadius: 12,
+                  background: 'var(--hs-card-elevated)',
+                  border: '1px solid var(--hs-shell-ring)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <Text strong style={{ fontSize: 13 }}>当前 SDK 策略</Text>
+                  <Tag bordered={false} color="processing" style={{ margin: 0 }}>
+                    {selectedSdkKey === 'mcp:agent'
+                      ? 'MCP 双脑防烧绳'
+                      : selectedSdkKey.startsWith('rule:')
+                      ? '内置零显卡规则'
+                      : '子进程 / HTTP 隔离'}
+                  </Tag>
+                </div>
+                <Select
+                  style={{ width: '100%' }}
+                  disabled={isRunning || advising}
+                  value={selectedSdkKey}
+                  options={sdkStrategyOptions.map((o) => ({ value: o.key, label: o.label }))}
+                  onChange={(k) => void handleSelectDeck(k)}
+                />
+              </div>
+            ) : boxSelected ? (
               <div
                 style={{
                   padding: '14px 16px',
@@ -1782,6 +1863,17 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
           />
         </div>
       </Modal>
+
+      <ExternalStrategyModal
+        open={extModalOpen}
+        activeStrategyKey={serverKey || startStrategy}
+        disabled={isRunning || advising}
+        onClose={() => setExtModalOpen(false)}
+        onSelectStrategy={async (k) => {
+          await handleSelectDeck(k);
+        }}
+        onRefreshStatus={onRefreshStatus}
+      />
     </div>
   );
 };

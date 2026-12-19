@@ -1,23 +1,5 @@
-"""Compatibility exports for recommendation models.
+"""Compatibility shim — canonical module lives in `hshelm_operator.actuator.recommendation_models`."""
+import sys as _sys
+import hshelm_operator.actuator.recommendation_models as _target
 
-Semantic action types live in ``hslegend.domain``; frame/OCR evidence lives in
-the legacy adapter package.
-"""
-
-from hslegend.adapters.legacy.evidence import FrameEvidence, OcrEvidence, OcrLine
-from hslegend.domain.recommendation import (
-    ActionKind,
-    ProposedAction,
-    SlotRef,
-    ValidationResult,
-)
-
-__all__ = [
-    "ActionKind",
-    "FrameEvidence",
-    "OcrEvidence",
-    "OcrLine",
-    "ProposedAction",
-    "SlotRef",
-    "ValidationResult",
-]
+_sys.modules[__name__] = _target

@@ -1,9 +1,5 @@
-"""Compatibility shim for the legacy recommendation adapter."""
+"""Compatibility shim — canonical module lives in `hshelm_operator.actuator.game_state.recommendation_adapter`."""
+import sys as _sys
+import hshelm_operator.actuator.game_state.recommendation_adapter as _target
 
-from hslegend.adapters.legacy.recommendation import *  # noqa: F401,F403
-from hslegend.adapters.legacy.recommendation import (
-    _CHOICE_TARGET_TEXT,
-    __all__ as _adapter_all,
-)
-
-__all__ = [*_adapter_all, "_CHOICE_TARGET_TEXT"]
+_sys.modules[__name__] = _target

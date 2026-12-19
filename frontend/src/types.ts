@@ -771,6 +771,50 @@ export interface DeckClassMeta {
   color: string;
 }
 
+export interface ExternalPluginItem {
+  key: string;
+  id: string;
+  name: string;
+  source_type: 'local_dir' | 'zip_installed' | 'http' | string;
+  location: string;
+  version: string;
+  entrypoint?: string;
+  deck_name?: string;
+  deck_code?: string;
+  timeout_ms: number;
+  enabled: boolean;
+  mounted_at?: number;
+}
+
+export interface BuiltinRuleStrategyItem {
+  key: string;
+  label: string;
+}
+
+export interface McpHostingState {
+  fallback_strategy: string;
+  soft_rope_sec: number;
+  hard_rope_sec: number;
+  agent_wait_timeout_sec?: number;
+  auto_end_trivial_turn?: boolean;
+  record_matches: boolean;
+  server_url?: string;
+  mcp_config_json?: Record<string, unknown> | null;
+  telemetry?: Record<string, unknown>;
+}
+
+export interface PluginsOverviewResponse {
+  ok: boolean;
+  error?: string;
+  message?: string;
+  plugins_home?: string;
+  template_dir?: string;
+  plugins: ExternalPluginItem[];
+  builtin_rules: BuiltinRuleStrategyItem[];
+  mcp_strategy_key?: string;
+  mcp_hosting?: McpHostingState;
+}
+
 export const HS_CLASSES: DeckClassMeta[] = [
   { code: 'MAGE', name: '法师', color: '#3b82f6' },
   { code: 'SHAMAN', name: '萨满', color: '#2563eb' },

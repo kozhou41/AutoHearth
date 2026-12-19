@@ -1,11 +1,5 @@
-"""Application recommendation contracts."""
+"""Compatibility shim — canonical module lives in `hshelm_operator.core.application.recommendation_api`."""
+import sys as _sys
+import hshelm_operator.core.application.recommendation_api as _target
 
-from .recommendation import AdaptedAction, RecommendationContext
-from .recommendation_ports import CardSemanticsPort, RecommendationAdapterPort
-
-__all__ = [
-    "AdaptedAction",
-    "CardSemanticsPort",
-    "RecommendationAdapterPort",
-    "RecommendationContext",
-]
+_sys.modules[__name__] = _target

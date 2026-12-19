@@ -37,7 +37,7 @@ jobs:
       - name: Sync Python dependencies & run pytest
         run: |
           uv sync --frozen
-          uv run pytest -q
+          uv run pytest packages/hshelm-protocol/tests packages/hshelm-strategies/tests packages/hshelm-sim-pilot/tests packages/hshelm-operator/tests packages/hshelm-strategy-template/tests tests -q
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -73,7 +73,7 @@ jobs:
           python-version: "3.12"
       - run: uv sync --frozen --group pilot
       - run: uv run --no-sync python scripts/apply_patches.py apply
-      - run: uv run --no-sync pytest -q
+      - run: uv run --no-sync pytest packages/hshelm-protocol/tests packages/hshelm-strategies/tests packages/hshelm-sim-pilot/tests packages/hshelm-operator/tests packages/hshelm-strategy-template/tests tests -q
       - run: uv run --no-sync python scripts/env_bootstrap.py --probe-json
       - uses: actions/setup-dotnet@v4
         with:

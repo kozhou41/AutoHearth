@@ -291,17 +291,17 @@ function ensureSeededRuntimeWorkspace(seedDir) {
         ? `${fs.statSync(bootFile).size}:${Math.trunc(fs.statSync(bootFile).mtimeMs)}`
         : '0';
       const coreStamp = [
-        `${seedArrDir}/log_state.py`,
-        `${seedArrDir}/click.py`,
-        `${seedArrDir}/screen_regions.py`,
-        `${seedArrDir}/config.py`,
-        `${seedArrDir}/calibrate_roi.py`,
-        `${seedArrDir}/src/box_api/launcher.py`,
+        `${seedArrDir}/web_ui.py`,
         `${seedArrDir}/web_runtime/resident.py`,
-        `${seedArrDir}/src/hslegend/adapters/hearthpilot/planner.py`,
-        `${seedArrDir}/src/hslegend/adapters/hearthpilot/deck_utils.py`,
-        `${seedArrDir}/src/hslegend/adapters/hearthpilot/training_worker.py`,
-        `${seedArrDir}/src/hslegend/adapters/hearthpilot/training_service.py`,
+        'packages/hshelm-protocol/src/hshelm_protocol/models.py',
+        'packages/hshelm-operator/src/hshelm_operator/actuator/fsm_action.py',
+        'packages/hshelm-operator/src/hshelm_operator/perception/config.py',
+        'packages/hshelm-operator/src/hshelm_operator/runtime/runners.py',
+        'packages/hshelm-operator/src/hshelm_operator/mcp/gateway.py',
+        'packages/hshelm-strategies/src/hshelm_strategies/hsbox/box_api/launcher.py',
+        'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/planner.py',
+        'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/training_service.py',
+        'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/training_worker.py',
       ]
         .map((rel) => {
           const p = path.join(seedDir, rel);
@@ -366,6 +366,7 @@ function ensureSeededRuntimeWorkspace(seedDir) {
       '.venv',
       'logs',
       'log',
+      'plugins',
       'ui_config.json',
       'cumulative_stats.json',
       'ui_log_last.txt',

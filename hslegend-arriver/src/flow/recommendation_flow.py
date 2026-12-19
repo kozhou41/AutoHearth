@@ -1,21 +1,5 @@
-"""Compatibility shim for the application recommendation flow."""
+"""Compatibility shim — canonical module lives in `hshelm_operator.actuator.flow.recommendation_flow`."""
+import sys as _sys
+import hshelm_operator.actuator.flow.recommendation_flow as _target
 
-from hslegend.application.recommendation_flow import (
-    FlowStepResult,
-    FlowStepStatus,
-    PendingRecommendationAction,
-    RecommendationFlow,
-    ResultStatus,
-    _UNSET_TURN,
-    _accepts_action_kind,
-)
-
-__all__ = [
-    "FlowStepResult",
-    "FlowStepStatus",
-    "PendingRecommendationAction",
-    "RecommendationFlow",
-    "ResultStatus",
-    "_UNSET_TURN",
-    "_accepts_action_kind",
-]
+_sys.modules[__name__] = _target

@@ -1482,19 +1482,32 @@ def api_advisor(body):
         if not root or not Path(root).is_dir():
             return {"ok": False, "error": "请先设置有效的炉石日志目录。"}
         strategy = str(body.get("strategy") or strategy_setting() or "")
-        if not strategy.startswith("hearthpilot:"):
-            return {"ok": False, "error": "请选择 HearthPilot 训练套牌。"}
+        from hshelm_operator.runtime import sdk_host
+
+        is_sdk = sdk_host.is_sdk_strategy_key(strategy)
+        if not strategy.startswith("hearthpilot:") and not is_sdk:
+            return {"ok": False, "error": "请选择 HearthPilot 训练套牌或已挂载的 SDK/规则/MCP 策略。"}
         try:
             save_strategy_setting(strategy)
         except KeyError:
-            return {"ok": False, "error": "未知的训练卡组。"}
+            return {"ok": False, "error": "未知的策略或训练卡组。"}
         _apply_constants(cfg.get("name") or "", root)
 
         def emit(text):
             if CTRL.advisor is advisor:
                 _log("INFO", text)
 
-        advisor = ReadOnlyAdvisor(Path(root), strategy, emit)
+        if is_sdk:
+            from hshelm_operator.perception import config as _cfg
+
+            advisor = sdk_host.SdkReadOnlyAdvisor(
+                Path(root),
+                strategy,
+                emit,
+                mcp_cfg=_cfg.mcp_hosting_settings(),
+            )
+        else:
+            advisor = ReadOnlyAdvisor(Path(root), strategy, emit)
         CTRL.advisor = advisor
         CTRL.last_error = None
         try:
@@ -7274,6 +7287,12 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/training/logs":
                 seq, client_stream = _log_cursor(parse_qs(parsed.query))
                 self._json(_get_training_svc().training_log_tail(seq, client_stream))
+            elif path == "/api/plugins":
+                self._json(api_plugins_overview(self.headers.get("Host", "")))
+            elif path == "/api/mcp/peek_opponent_turn":
+                q = parse_qs(parsed.query)
+                inc = q.get("include_card_text", ["1"])[0] != "0"
+                self._json(api_mcp_peek_opponent_turn(include_card_text=inc))
             elif path == "/api/training/jobs":
                 self._json(api_training_jobs())
             elif path == "/api/training/job-logs":
@@ -7363,6 +7382,22 @@ class Handler(BaseHTTPRequestHandler):
         try:
             parsed = urlparse(self.path)
             path = parsed.path
+            if path == "/api/plugins/import_zip" and "application/json" not in str(self.headers.get("Content-Type") or "").lower():
+                length = int(self.headers.get("Content-Length") or 0)
+                if length <= 0 or length > 256 * 1024 * 1024:
+                    self._json({"ok": False, "error": "上传压缩包为空或超过 256MB 限制"}, 400)
+                    return
+                raw_bytes = self.rfile.read(length)
+                q = parse_qs(parsed.query)
+                fname = q.get("filename", ["strategy.zip"])[0]
+                activate = q.get("activate", ["1"])[0] != "0"
+                payload, code = api_plugins_import_zip(
+                    {"filename": fname, "activate": activate},
+                    raw_bytes=raw_bytes,
+                    host_header=self.headers.get("Host", ""),
+                )
+                self._json(payload, code)
+                return
             if path == "/api/models/import":
                 length = int(self.headers.get("Content-Length") or 0)
                 if length <= 0 or length > 512 * 1024 * 1024:
@@ -7521,6 +7556,29 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(api_models_reveal(body))
             elif path == "/api/stats/reset":
                 self._json(api_stats_reset(body))
+            elif path == "/api/plugins/mount_dir":
+                payload, code = api_plugins_mount_dir(body, self.headers.get("Host", ""))
+                self._json(payload, code)
+            elif path == "/api/plugins/import_zip":
+                payload, code = api_plugins_import_zip(body, host_header=self.headers.get("Host", ""))
+                self._json(payload, code)
+            elif path == "/api/plugins/mount_http":
+                payload, code = api_plugins_mount_http(body, self.headers.get("Host", ""))
+                self._json(payload, code)
+            elif path == "/api/plugins/reload":
+                payload, code = api_plugins_reload(body)
+                self._json(payload, code)
+            elif path == "/api/plugins/remove":
+                payload, code = api_plugins_remove(body, self.headers.get("Host", ""))
+                self._json(payload, code)
+            elif path == "/api/mcp/config":
+                self._json(api_save_mcp_config(body, self.headers.get("Host", "")))
+            elif path == "/api/mcp/wait_decision":
+                self._json(api_mcp_wait_decision(body))
+            elif path == "/api/mcp/submit_turn_plan":
+                self._json(api_mcp_submit_turn_plan(body))
+            elif path == "/api/mcp/match_control":
+                self._json(api_mcp_match_control(body))
             else:
                 self._json({"ok": False, "error": "未知接口"}, 404)
         except Exception as exc:
@@ -8041,6 +8099,176 @@ def api_models_reveal(body=None) -> dict:
 
 
 _ENV_INSTALL_MGR = None
+
+
+def _resolve_server_url(host_header: str = "") -> str:
+    host = str(host_header or "").strip()
+    if host:
+        return f"http://{host}"
+    try:
+        port_file = ROOT / "log" / "ui_port.txt"
+        if port_file.is_file():
+            first = port_file.read_text(encoding="utf-8").splitlines()[0].strip()
+            if first.isdigit():
+                return f"http://{HOST}:{first}"
+    except Exception:
+        pass
+    return ""
+
+
+def api_plugins_overview(host_header: str = "") -> dict:
+    from hshelm_operator.perception import config as _cfg
+    from hshelm_operator.runtime import sdk_host
+
+    return sdk_host.plugins_overview_payload(
+        mcp_cfg=_cfg.mcp_hosting_settings(),
+        server_url=_resolve_server_url(host_header),
+    )
+
+
+def api_plugins_mount_dir(body: dict, host_header: str = ""):
+    from hshelm_operator.runtime import sdk_host
+
+    dir_path = str((body or {}).get("path") or "").strip()
+    if not dir_path:
+        return {"ok": False, "error": "请提供包含 hshelm.toml 的策略目录路径"}, 400
+    try:
+        rec = sdk_host.get_plugin_registry().mount_local_dir(dir_path)
+        if (body or {}).get("activate"):
+            save_strategy_setting(rec.key)
+        overview = api_plugins_overview(host_header)
+        overview["plugin"] = rec.to_dict()
+        overview["message"] = f"已挂载外部策略「{rec.name}」（子进程隔离运行）"
+        return overview, 200
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}, 400
+
+
+def api_plugins_import_zip(body: dict, *, raw_bytes: Optional[bytes] = None, host_header: str = ""):
+    import base64 as _b64
+    from hshelm_operator.runtime import sdk_host
+
+    body = body or {}
+    filename = str(body.get("filename") or "strategy.zip")
+    if raw_bytes is None:
+        b64 = str(body.get("content_base64") or "").strip()
+        if not b64:
+            return {"ok": False, "error": "缺少压缩包内容"}, 400
+        try:
+            raw_bytes = _b64.b64decode(b64)
+        except Exception as exc:
+            return {"ok": False, "error": f"Base64 解码失败: {exc}"}, 400
+    try:
+        rec = sdk_host.import_zip_bytes(filename, raw_bytes)
+        if body.get("activate"):
+            save_strategy_setting(rec.key)
+        overview = api_plugins_overview(host_header)
+        overview["plugin"] = rec.to_dict()
+        overview["message"] = f"已安全导入并挂载策略包「{rec.name}」"
+        return overview, 200
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}, 400
+
+
+def api_plugins_mount_http(body: dict, host_header: str = ""):
+    from hshelm_operator.runtime import sdk_host
+
+    body = body or {}
+    try:
+        rec = sdk_host.get_plugin_registry().mount_remote_http(
+            strategy_id=str(body.get("id") or ""),
+            name=str(body.get("name") or ""),
+            url=str(body.get("url") or ""),
+            timeout_ms=int(body.get("timeout_ms") or 4000),
+            deck_name=str(body.get("deck_name") or ""),
+            deck_code=str(body.get("deck_code") or ""),
+        )
+        if body.get("activate"):
+            save_strategy_setting(rec.key)
+        overview = api_plugins_overview(host_header)
+        overview["plugin"] = rec.to_dict()
+        overview["message"] = f"已挂载远程 HTTP 策略「{rec.name}」"
+        return overview, 200
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}, 400
+
+
+def api_plugins_reload(body: dict):
+    from hshelm_operator.runtime import sdk_host
+
+    key = str((body or {}).get("key") or "").strip()
+    if not key:
+        return {"ok": False, "error": "缺少策略 key"}, 400
+    try:
+        rec = sdk_host.get_plugin_registry().reload_plugin(key)
+        return {"ok": True, "plugin": rec.to_dict(), "message": f"已热重载外部策略「{rec.name}」"}, 200
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}, 400
+
+
+def api_plugins_remove(body: dict, host_header: str = ""):
+    from hshelm_operator.runtime import sdk_host
+
+    body = body or {}
+    key = str(body.get("key") or "").strip()
+    if not key:
+        return {"ok": False, "error": "缺少策略 key"}, 400
+    removed = sdk_host.get_plugin_registry().remove_plugin(key, delete_files=bool(body.get("delete_files", True)))
+    if not removed:
+        return {"ok": False, "error": f"未找到已挂载策略: {key}"}, 404
+    overview = api_plugins_overview(host_header)
+    overview["message"] = f"已卸载外部策略 {key}"
+    return overview, 200
+
+
+def api_save_mcp_config(body: dict, host_header: str = "") -> dict:
+    from hshelm_operator.perception import config as _cfg
+
+    saved = _cfg.save_mcp_hosting_settings(body or {})
+    overview = api_plugins_overview(host_header)
+    overview["mcp_hosting"].update(saved)
+    overview["message"] = "已保存 MCP 五层防烧绳配置"
+    return overview
+
+
+def api_mcp_peek_opponent_turn(*, include_card_text: bool = True) -> dict:
+    from hshelm_operator.mcp.gateway import GLOBAL_MCP_COORDINATOR
+
+    return GLOBAL_MCP_COORDINATOR.peek_opponent_turn(include_card_text=include_card_text)
+
+
+def api_mcp_wait_decision(body: dict) -> dict:
+    from hshelm_operator.mcp.gateway import GLOBAL_MCP_COORDINATOR
+
+    body = body or {}
+    timeout_ms = int(body.get("timeout_ms") or 15000)
+    include_text = bool(body.get("include_card_text", True))
+    return GLOBAL_MCP_COORDINATOR.wait_decision(timeout_ms=timeout_ms, include_card_text=include_text)
+
+
+def api_mcp_submit_turn_plan(body: dict) -> dict:
+    from hshelm_operator.mcp.gateway import GLOBAL_MCP_COORDINATOR
+
+    body = body or {}
+    then = str(body.get("then") or "WAIT")
+    if then not in ("WAIT", "AUTO_FINISH", "END_TURN"):
+        then = "WAIT"
+    return GLOBAL_MCP_COORDINATOR.submit_turn_plan(
+        action_ids=body.get("action_ids"),
+        actions=body.get("actions"),
+        reason=str(body.get("reason") or ""),
+        then=then,  # type: ignore[arg-type]
+    )
+
+
+def api_mcp_match_control(body: dict) -> dict:
+    from hshelm_operator.mcp.gateway import GLOBAL_MCP_COORDINATOR
+
+    body = body or {}
+    return GLOBAL_MCP_COORDINATOR.match_control(
+        str(body.get("op") or "status"),
+        deck_slot=body.get("deck_slot"),
+    )
 
 
 def _get_env_install_mgr():

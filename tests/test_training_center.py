@@ -377,7 +377,7 @@ def test_only_one_job_can_enter_worker_startup(tmp_path, monkeypatch):
     real_popen = subprocess.Popen
 
     def launch(*args, **kwargs):
-        if "hslegend.adapters.hearthpilot.training_worker" not in args[0]:
+        if not any(m in args[0] for m in ("hshelm_sim_pilot.training_worker", "hslegend.adapters.hearthpilot.training_worker")):
             return real_popen(*args, **kwargs)
         launches.append(args)
         if len(launches) == 1:
@@ -1231,7 +1231,7 @@ emit("completed", ok=True, stopped_by_user=False, stopped_by_budget=False, can_r
     orig_popen = subprocess.Popen
 
     def fake_popen(cmd, *a, **k):
-        if "-m" in cmd and "hslegend.adapters.hearthpilot.training_worker" in cmd:
+        if "-m" in cmd and any(m in cmd for m in ("hshelm_sim_pilot.training_worker", "hslegend.adapters.hearthpilot.training_worker")):
             idx = cmd.index("--job-file")
             return orig_popen([sys.executable, "-u", str(fake_worker_script), "--job-file", cmd[idx + 1]], *a, **k)
         return orig_popen(cmd, *a, **k)
@@ -1464,7 +1464,7 @@ print("__HP_EVENT__" + json.dumps({"type": "eval_completed", "report": report}),
     orig_popen = subprocess.Popen
 
     def fake_popen(cmd, *a, **k):
-        if "-m" in cmd and "hslegend.adapters.hearthpilot.training_worker" in cmd:
+        if "-m" in cmd and any(m in cmd for m in ("hshelm_sim_pilot.training_worker", "hslegend.adapters.hearthpilot.training_worker")):
             idx = cmd.index("--job-file")
             return orig_popen([sys.executable, "-u", str(fake_eval_worker), "--job-file", cmd[idx + 1]], *a, **k)
         return orig_popen(cmd, *a, **k)

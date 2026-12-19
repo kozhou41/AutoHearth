@@ -57,3 +57,10 @@ HearthPilot/client/advisor_trace.log
 # OS metadata
 .DS_Store
 Thumbs.db
+
+# Open SDK workspace build & runtime artifacts
+packages/**/bin/
+packages/**/obj/
+packages/**/.pytest_cache/
+hslegend-arriver/plugins/
+hslegend-arriver/logs/sdk_trajectories/
