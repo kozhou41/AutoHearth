@@ -104,6 +104,26 @@ def should_ignore_path(rel_path: str, ignore_patterns: list[str]) -> bool:
     return False
 
 
+def resolve_arriver_local_path(repo_root: Path, cfg: dict[str, Any], rel_path: str) -> Path:
+    """Resolve an upstream `hslegend-arriver` relative path to its migrated target path via `path_map`."""
+    norm = rel_path.replace("\\", "/").lstrip("/")
+    path_map = cfg.get("path_map") or {}
+    if isinstance(path_map, dict):
+        # 1. Exact file mapping
+        if norm in path_map:
+            return repo_root / str(path_map[norm])
+        # 2. Longest directory-prefix mapping (e.g. "src/hslegend/adapters/hearthpilot/" before "src/hslegend/")
+        prefixes = sorted(
+            ((k, v) for k, v in path_map.items() if str(k).endswith("/")),
+            key=lambda kv: len(kv[0]),
+            reverse=True,
+        )
+        for prefix, target_prefix in prefixes:
+            if norm.startswith(prefix):
+                return repo_root / (str(target_prefix) + norm[len(prefix):])
+    return repo_root / cfg.get("dir", "hslegend-arriver") / norm
+
+
 def _git_ls_remote_head(repo_url: str, branch: str) -> str | None:
     proc = _run(["git", "ls-remote", repo_url, f"refs/heads/{branch}"])
     if proc.returncode != 0:
@@ -231,7 +251,7 @@ def check_upstreams(
                     if should_ignore_path(check_p, ignore_pats):
                         ignored.append(f"{status}:{check_p}")
                         continue
-                    local_file = local_dir / check_p
+                    local_file = resolve_arriver_local_path(repo_root, cfg, check_p)
                     base_bytes = _git_show_blob(bare, pinned, old_p) if status != "A" else None
                     local_bytes = local_file.read_bytes() if local_file.is_file() else None
                     if local_bytes == base_bytes:
@@ -299,13 +319,13 @@ def sync_arriver(
                 summary["skipped_ignored"].append(f"{status}:{target_rel}")
                 continue
 
-            local_path = local_dir / target_rel
+            local_path = resolve_arriver_local_path(repo_root, cfg, target_rel)
             base_bytes = _git_show_blob(bare, base_sha, old_p) if status != "A" else None
             target_bytes = _git_show_blob(bare, resolved_target, new_p) if status != "D" else None
 
             # Handle rename where old_path existed locally and matched base
             if status == "R" and old_p != new_p:
-                old_local = local_dir / old_p
+                old_local = resolve_arriver_local_path(repo_root, cfg, old_p)
                 if old_local.is_file():
                     old_local_bytes = old_local.read_bytes()
                     if not dry_run and not local_path.exists():
@@ -423,6 +443,7 @@ def sync_pilot(
     save_manifest(repo_root, manifest)
 
     rebuilt = False
+    rebuilt_sim_host = False
     if not no_build and patch_res["ok"]:
         dotnet = shutil.which("dotnet") or str(Path.home() / ".dotnet" / "dotnet")
         csproj = pilot_dir / "exp" / "Experiment.csproj"
@@ -431,12 +452,22 @@ def sync_pilot(
             if build_proc.returncode != 0:
                 raise RuntimeError(f"dotnet build failed: {build_proc.stderr.strip()}")
             rebuilt = True
+        sim_csproj = repo_root / "packages" / "hshelm-sim-pilot" / "dotnet" / "HsHelmSimHost.csproj"
+        if Path(dotnet).is_file() and sim_csproj.is_file():
+            sim_proc = _run(
+                [dotnet, "build", str(sim_csproj), "-c", "Release", f"-p:HearthPilotDir={pilot_dir}"],
+                cwd=sim_csproj.parent,
+            )
+            if sim_proc.returncode != 0:
+                raise RuntimeError(f"HsHelmSimHost dotnet build failed: {sim_proc.stderr.strip()}")
+            rebuilt_sim_host = True
 
     return {
         "ok": patch_res["ok"],
         "commit": new_sha,
         "patches": patch_res,
         "rebuilt_experiment_dll": rebuilt,
+        "rebuilt_sim_host_dll": rebuilt_sim_host,
     }
 
 
@@ -488,8 +519,10 @@ def arriver_diff(repo_root: Path, *, repo_url_override: str | None = None) -> di
                 if rel not in upstream_files:
                     added.append(rel)
                 else:
+                    real_local = resolve_arriver_local_path(repo_root, cfg, rel)
+                    eff_bytes = real_local.read_bytes() if real_local.is_file() else local_bytes
                     base_bytes = _git_show_blob(bare, base_sha, rel)
-                    if local_bytes == base_bytes:
+                    if eff_bytes == base_bytes:
                         identical += 1
                     else:
                         modified.append(rel)

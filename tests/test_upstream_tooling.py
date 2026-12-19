@@ -248,3 +248,87 @@ def test_planner_start_client_passes_no_bf16_for_legacy_cuda_gpu(tmp_path: Path)
     ):
         HearthPilotPlanner.start_client(paths, device_override="cuda")
     assert "--no-bf16" not in captured[-1]["backend_command"]
+
+
+def test_sync_arriver_path_map_merges_into_migrated_packages_and_preserves_shims(tmp_path: Path):
+    upstream_repo = tmp_path / "upstream_arriver"
+    base_sha = _init_git_repo(
+        upstream_repo,
+        {
+            "FSM_action.py": "import click\n\ndef step():\n    return 'v1'\n",
+            "src/box_api/reader.py": "VAL = 1\n",
+        },
+        msg="base",
+    )
+    (upstream_repo / "FSM_action.py").write_text(
+        "import click\n\ndef step():\n    return 'v2-upstream'\n", encoding="utf-8"
+    )
+    (upstream_repo / "src/box_api/reader.py").write_text("VAL = 2\n", encoding="utf-8")
+    _git(upstream_repo, "add", ".")
+    _git(upstream_repo, "commit", "-m", "upstream update")
+    new_sha = _git(upstream_repo, "rev-parse", "HEAD")
+
+    ws = tmp_path / "workspace"
+    shim_fsm = ws / "hslegend-arriver" / "FSM_action.py"
+    shim_fsm.parent.mkdir(parents=True)
+    shim_text = "import sys as _sys\nimport hshelm_operator.actuator.fsm_action as _target\n_sys.modules[__name__] = _target\n"
+    shim_fsm.write_text(shim_text, encoding="utf-8")
+
+    real_fsm = ws / "packages/hshelm-operator/src/hshelm_operator/actuator/fsm_action.py"
+    real_fsm.parent.mkdir(parents=True)
+    real_fsm.write_text(
+        "from hshelm_operator.actuator import click_driver as click\n\ndef step():\n    return 'v1'\n",
+        encoding="utf-8",
+    )
+    real_reader = ws / "packages/hshelm-strategies/src/hshelm_strategies/hsbox/box_api/reader.py"
+    real_reader.parent.mkdir(parents=True)
+    real_reader.write_text("VAL = 1\n", encoding="utf-8")
+
+    (ws / "UPSTREAM.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "upstreams": {
+                    "hslegend-arriver": {
+                        "repo": str(upstream_repo),
+                        "branch": "main",
+                        "dir": "hslegend-arriver",
+                        "mode": "three-way-merge",
+                        "commit": base_sha,
+                        "path_map": {
+                            "FSM_action.py": "packages/hshelm-operator/src/hshelm_operator/actuator/fsm_action.py",
+                            "src/box_api/": "packages/hshelm-strategies/src/hshelm_strategies/hsbox/box_api/",
+                        },
+                        "ignore_paths": [],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    res = sync_upstream.sync_arriver(ws, dry_run=False)
+    assert res["ok"] is True
+    assert res["conflicts"] == []
+    # Real migrated files received upstream updates
+    merged = real_fsm.read_text(encoding="utf-8")
+    assert "from hshelm_operator.actuator import click_driver as click" in merged
+    assert "return 'v2-upstream'" in merged
+    assert real_reader.read_text(encoding="utf-8") == "VAL = 2\n"
+    # Shim in hslegend-arriver/ remained 100% untouched!
+    assert shim_fsm.read_text(encoding="utf-8") == shim_text
+    assert json.loads((ws / "UPSTREAM.json").read_text(encoding="utf-8"))["upstreams"]["hslegend-arriver"]["commit"] == new_sha
+
+
+def test_repo_upstream_json_path_map_targets_all_exist():
+    repo_root = Path(__file__).resolve().parents[1]
+    manifest = sync_upstream.load_manifest(repo_root)
+    cfg = manifest["upstreams"]["hslegend-arriver"]
+    path_map = cfg.get("path_map") or {}
+    assert len(path_map) >= 30
+    for src_rel, dst_rel in path_map.items():
+        target = repo_root / dst_rel
+        if str(src_rel).endswith("/"):
+            assert target.is_dir(), f"Missing mapped dir for {src_rel}: {target}"
+        else:
+            assert target.is_file(), f"Missing mapped file for {src_rel}: {target}"

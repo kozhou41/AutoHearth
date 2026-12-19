@@ -17,6 +17,49 @@
       "mode": "three-way-merge",
       "commit": "f55b499fbb3a24369687928d6eade389d87819e7",
       "tag": "v2026.12.14",
+      "path_map": {
+        "power_log.py": "packages/hshelm-operator/src/hshelm_operator/perception/power_log.py",
+        "log_state.py": "packages/hshelm-operator/src/hshelm_operator/perception/log_state.py",
+        "log_op.py": "packages/hshelm-operator/src/hshelm_operator/perception/log_op.py",
+        "card_catalog.py": "packages/hshelm-operator/src/hshelm_operator/perception/card_catalog.py",
+        "strategy.py": "packages/hshelm-operator/src/hshelm_operator/perception/strategy.py",
+        "strategy_entity.py": "packages/hshelm-operator/src/hshelm_operator/perception/strategy_entity.py",
+        "config.py": "packages/hshelm-operator/src/hshelm_operator/perception/config.py",
+        "json_op.py": "packages/hshelm-operator/src/hshelm_operator/perception/json_op.py",
+        "print_info.py": "packages/hshelm-operator/src/hshelm_operator/perception/print_info.py",
+        "hs_logging.py": "packages/hshelm-operator/src/hshelm_operator/perception/hs_logging.py",
+        "merged_log.py": "packages/hshelm-operator/src/hshelm_operator/perception/merged_log.py",
+        "version.py": "packages/hshelm-operator/src/hshelm_operator/perception/version.py",
+        "hs_window.py": "packages/hshelm-operator/src/hshelm_operator/viewport/hs_window.py",
+        "window_tracker.py": "packages/hshelm-operator/src/hshelm_operator/viewport/window_tracker.py",
+        "display_mapping.py": "packages/hshelm-operator/src/hshelm_operator/viewport/display_mapping.py",
+        "screen_regions.py": "packages/hshelm-operator/src/hshelm_operator/viewport/screen_regions.py",
+        "calibrate_roi.py": "packages/hshelm-operator/src/hshelm_operator/viewport/calibrate_roi.py",
+        "region_overlay.py": "packages/hshelm-operator/src/hshelm_operator/viewport/region_overlay.py",
+        "get_screen.py": "packages/hshelm-operator/src/hshelm_operator/viewport/get_screen.py",
+        "click.py": "packages/hshelm-operator/src/hshelm_operator/actuator/click_driver.py",
+        "FSM_action.py": "packages/hshelm-operator/src/hshelm_operator/actuator/fsm_action.py",
+        "manual_controller.py": "packages/hshelm-operator/src/hshelm_operator/actuator/manual_controller.py",
+        "battle_entry.py": "packages/hshelm-operator/src/hshelm_operator/actuator/battle_entry.py",
+        "surrender_rules.py": "packages/hshelm-operator/src/hshelm_operator/guardian/surrender_rules.py",
+        "hs_restart.py": "packages/hshelm-operator/src/hshelm_operator/guardian/hs_restart.py",
+        "memory_watch.py": "packages/hshelm-operator/src/hshelm_operator/guardian/memory_watch.py",
+        "selfcheck.py": "packages/hshelm-operator/src/hshelm_operator/guardian/selfcheck.py",
+        "mcp_server.py": "packages/hshelm-operator/src/hshelm_operator/mcp/hsctl_mcp.py",
+        "hsctl.py": "packages/hshelm-operator/src/hshelm_operator/hsctl_cli.py",
+        "src/recommendation_config.py": "packages/hshelm-operator/src/hshelm_operator/actuator/recommendation_config.py",
+        "src/recommendation_models.py": "packages/hshelm-operator/src/hshelm_operator/actuator/recommendation_models.py",
+        "fsm_runtime/": "packages/hshelm-operator/src/hshelm_operator/actuator/fsm_runtime/",
+        "constants/": "packages/hshelm-operator/src/hshelm_operator/actuator/constants/",
+        "src/capture/": "packages/hshelm-operator/src/hshelm_operator/viewport/capture/",
+        "src/flow/": "packages/hshelm-operator/src/hshelm_operator/actuator/flow/",
+        "src/game_state/": "packages/hshelm-operator/src/hshelm_operator/actuator/game_state/",
+        "src/safety/": "packages/hshelm-operator/src/hshelm_operator/guardian/safety/",
+        "src/box_api/": "packages/hshelm-strategies/src/hshelm_strategies/hsbox/box_api/",
+        "src/ocr/": "packages/hshelm-strategies/src/hshelm_strategies/hsbox/ocr/",
+        "src/hslegend/adapters/hearthpilot/": "packages/hshelm-sim-pilot/src/hshelm_sim_pilot/",
+        "src/hslegend/": "packages/hshelm-operator/src/hshelm_operator/core/"
+      },
       "ignore_paths": [
         ".git",
         ".github",
@@ -37,7 +80,7 @@
         "*.bat",
         "*.spec"
       ],
-      "notes": "Tracked inside main repository for clean 3-way merges (git merge-file) and Gitee-free CI builds."
+      "notes": "Tracked inside main repository with path_map routing 3-way merges (git merge-file) directly onto migrated files in packages/hshelm-* while preserving compatibility shims in hslegend-arriver/."
     }
   }
 }
