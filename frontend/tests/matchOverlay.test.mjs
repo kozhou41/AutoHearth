@@ -133,13 +133,14 @@ test('SDK external and rule strategies show friendly deck labels and parse read-
 
 test('macOS match overlay recreates and re-attaches cleanly after hide so closing once never kills it', async () => {
   const { createRequire } = await import('node:module');
+  const { fileURLToPath } = await import('node:url');
   const req = createRequire(import.meta.url);
   const path = await import('node:path');
   const fs = await import('node:fs');
   const vm = await import('node:vm');
 
   const overlaySrc = fs.readFileSync(
-    path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../desktop/match-overlay.cjs'),
+    fileURLToPath(new URL('../../desktop/match-overlay.cjs', import.meta.url)),
     'utf8',
   );
 

@@ -143,6 +143,13 @@ def _git_ls_remote_head(repo_url: str, branch: str) -> str | None:
     return None
 
 
+def _normalize_text_lf(data: bytes | None) -> bytes | None:
+    """Normalize CRLF -> LF for non-binary blobs so Windows checkouts match Git LF blobs."""
+    if data is None or b"\x00" in data:
+        return data
+    return data.replace(b"\r\n", b"\n")
+
+
 def _git_show_blob(git_dir: Path, rev: str, rel_path: str) -> bytes | None:
     proc = _run_bytes(["git", "show", f"{rev}:{rel_path}"], cwd=git_dir)
     if proc.returncode != 0:
@@ -265,7 +272,7 @@ def check_upstreams(
                         continue
                     base_bytes = _git_show_blob(bare, pinned, old_p) if status != "A" else None
                     local_bytes = local_file.read_bytes() if local_file.is_file() else None
-                    if local_bytes == base_bytes:
+                    if _normalize_text_lf(local_bytes) == _normalize_text_lf(base_bytes):
                         fast_forward.append(f"{status}:{check_p}")
                     else:
                         three_way.append(f"{status}:{check_p}")
@@ -352,7 +359,7 @@ def sync_arriver(
             if status == "D":
                 if not local_path.is_file():
                     continue
-                if local_path.read_bytes() == base_bytes:
+                if _normalize_text_lf(local_path.read_bytes()) == _normalize_text_lf(base_bytes):
                     if not dry_run:
                         local_path.unlink()
                     summary["deleted"].append(target_rel)
@@ -373,9 +380,12 @@ def sync_arriver(
                 continue
 
             local_bytes = local_path.read_bytes()
-            if local_bytes == target_bytes:
+            norm_local = _normalize_text_lf(local_bytes)
+            norm_target = _normalize_text_lf(target_bytes)
+            norm_base = _normalize_text_lf(base_bytes)
+            if norm_local == norm_target:
                 continue
-            if base_bytes is not None and local_bytes == base_bytes:
+            if norm_base is not None and norm_local == norm_base:
                 if not dry_run:
                     local_path.write_bytes(target_bytes)
                 summary["fast_forwarded"].append(target_rel)
@@ -385,9 +395,9 @@ def sync_arriver(
             base_tmp = td_path / "base.tmp"
             target_tmp = td_path / "target.tmp"
             work_tmp = td_path / "work.tmp"
-            base_tmp.write_bytes(base_bytes or b"")
-            target_tmp.write_bytes(target_bytes)
-            work_tmp.write_bytes(local_bytes)
+            base_tmp.write_bytes(norm_base or b"")
+            target_tmp.write_bytes(norm_target or b"")
+            work_tmp.write_bytes(norm_local or b"")
 
             merge_proc = _run(
                 [

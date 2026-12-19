@@ -134,7 +134,14 @@ def test_portless_json_rpc_stdio_engine_subprocess(tmp_path: Path):
         ready_line = proc.stdout.readline()
         ready = json.loads(ready_line)
         assert ready["type"] == "ready"
-        assert ready["pid"] == proc.pid
+        assert isinstance(ready["pid"], int) and ready["pid"] > 0
+        if os.name == "nt":
+            # Windows uv/venv python.exe shim spawns the real python.exe as a child process.
+            import psutil
+
+            assert ready["pid"] == proc.pid or psutil.Process(ready["pid"]).ppid() == proc.pid
+        else:
+            assert ready["pid"] == proc.pid
 
         # Send 3 requests concurrently to verify thread-pool dispatch + fd-1 isolation
         requests = [

@@ -66,7 +66,7 @@ DEPENDENCIES: tuple[dict, ...] = (
         {"imports": ("win32gui", "win32api", "win32ui", "pywintypes"),
          "dist": ("pywin32",), "why": "炉石窗口句柄 / 全屏截图 / 系统分辨率"},
         {"imports": ("keyboard",), "dist": ("keyboard",), "why": "Ctrl+Q 全局热键"},
-        {"imports": ("torch",), "dist": ("torch",),
+        {"imports": ("torch",), "dist": ("torch",), "metadata_only": True,
          "why": "HearthPilot 神经网络推理"},
     )
 ) + (

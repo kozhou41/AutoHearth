@@ -132,6 +132,7 @@ def test_macos_16_10_letterbox_display_mapping():
     )
     # Case A: Native 16:10 (no black letterbox bars) -> height-fit across full 1512x949
     with (
+        patch.object(mac_plat, "is_macos", return_value=True),
         patch.object(mac_plat, "find_window_by_id", return_value=fake_win),
         patch.object(mac_plat, "_capture_cg_window_rect_bgr", return_value=np.full((949, 1512, 3), 120, dtype=np.uint8)),
         patch.object(mac_plat, "_estimate_unity_fullscreen_insets", return_value=None),
@@ -161,6 +162,7 @@ def test_macos_16_10_letterbox_display_mapping():
     letterboxed_frame = np.zeros((949, 1512, 3), dtype=np.uint8)
     letterboxed_frame[45:904, :, :] = 140
     with (
+        patch.object(mac_plat, "is_macos", return_value=True),
         patch.object(mac_plat, "find_window_by_id", return_value=fake_win),
         patch.object(mac_plat, "_capture_cg_window_rect_bgr", return_value=letterboxed_frame),
     ):

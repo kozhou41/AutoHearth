@@ -233,6 +233,10 @@ def test_planner_start_client_passes_no_bf16_for_legacy_cuda_gpu(tmp_path: Path)
     fake_mod = type(sys)("decision_client")
     fake_mod.DecisionClient = DummyClient
 
+    # Ensure torch is already imported before patch.dict(sys.modules, ...) snapshots sys.modules,
+    # otherwise PyTorch 2.15+ rejects re-importing torch in the second with-block.
+    import torch  # noqa: F401
+
     with (
         patch.dict(sys.modules, {"decision_client": fake_mod}),
         patch("torch.cuda.is_available", return_value=True),

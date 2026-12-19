@@ -289,6 +289,8 @@ def _start_background_services() -> None:
             "win32con",
             "win32process",
             "win32com.client",
+            "numpy",
+            "cv2",
         ):
             try:
                 __import__(_mod)
