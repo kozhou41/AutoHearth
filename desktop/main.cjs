@@ -1577,7 +1577,7 @@ function createWindowsTray() {
       { label: '急停当前挂机', click: () => triggerTrayEmergencyStop() },
       { label: '作战中枢', click: () => navigateToMainTab('cockpit') },
       { label: '模型训练中心', click: () => navigateToMainTab('training') },
-      { label: '关于与交流群', click: () => navigateToMainTab('about') },
+      { label: '关于炉石星舵', click: () => navigateToMainTab('about') },
       { type: 'separator' },
       { label: '⭐ 给炉石星舵点 Star (GitHub)', click: () => shell.openExternal(GITHUB_REPO_URL).catch(() => {}) },
       {
