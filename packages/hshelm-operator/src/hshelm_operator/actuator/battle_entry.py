@@ -212,6 +212,7 @@ def is_cancelled() -> bool:
 # ---------------------------------------------------------------- 模板资源
 from hshelm_operator.paths import resolve_ui_templates_dir as _resolve_ui_templates_dir
 TEMPLATE_DIR = _resolve_ui_templates_dir()
+USER_TEMPLATE_DIR = ROOT / "ui_templates"
 TEMPLATE_FILE = {
     "traditional": "traditional_text.png",
     "deck_select_title": "deck_select_title_text.png",
@@ -372,7 +373,8 @@ def load_template(kind: str = "traditional"):
         try:
             import cv2
             import numpy as np
-            path = TEMPLATE_DIR / name
+            user_path = USER_TEMPLATE_DIR / name
+            path = user_path if user_path.is_file() else (TEMPLATE_DIR / name)
             data = np.fromfile(str(path), dtype=np.uint8)
             image = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE) if data.size else None
             if image is None:
@@ -421,7 +423,28 @@ def match_score(patch_gray, template, radius: int = SEARCH_RADIUS) -> tuple:
     return (float(maximum), (int(maxloc[0]), int(maxloc[1])))
 
 
-def _visible(gray, box, kind: str) -> dict:
+def _scaled_template_for_small_window(template, source_size: Optional[tuple[int, int]]):
+    """Simulate the exact downscale->upscale blur of small windowed captures (e.g. 1024x576 / 1280x720)."""
+    if template is None or not source_size:
+        return None
+    src_w, src_h = int(source_size[0]), int(source_size[1])
+    if src_w <= 0 or src_h <= 0:
+        return None
+    if src_w >= 1760 and src_h >= 990:
+        return None
+    import cv2
+
+    sx = src_w / float(REFERENCE_CLIENT[0])
+    sy = src_h / float(REFERENCE_CLIENT[1])
+    small_w = max(8, int(round(template.shape[1] * sx)))
+    small_h = max(6, int(round(template.shape[0] * sy)))
+    if small_w >= template.shape[1] and small_h >= template.shape[0]:
+        return None
+    down = cv2.resize(template, (small_w, small_h), interpolation=cv2.INTER_AREA)
+    return cv2.resize(down, (template.shape[1], template.shape[0]), interpolation=cv2.INTER_CUBIC)
+
+
+def _visible(gray, box, kind: str, source_size: Optional[tuple[int, int]] = None) -> dict:
     """在 `box ± SEARCH_RADIUS` 内找 `kind` 的模板，返回证据 dict。"""
     left, top, right, bottom = (int(v) for v in box)
     template, reason = load_template(kind)
@@ -441,13 +464,24 @@ def _visible(gray, box, kind: str) -> dict:
     if (x1 - x0) < template.shape[1] or (y1 - y0) < template.shape[0]:
         evidence["reason"] = "box_out_of_frame"
         return evidence
-    score, offset = match_score(gray[y0:y1, x0:x1], template, radius)
+    patch = gray[y0:y1, x0:x1]
+    score, offset = match_score(patch, template, radius)
+    threshold = NCC_MIN
+    if score < NCC_MIN and source_size is not None:
+        scaled_tmpl = _scaled_template_for_small_window(template, source_size)
+        if scaled_tmpl is not None:
+            scaled_score, scaled_offset = match_score(patch, scaled_tmpl, radius)
+            if scaled_score > score:
+                score, offset = scaled_score, scaled_offset
+                threshold = 0.72
     evidence["score"] = round(float(score), 4)
     if score >= 0:
-        evidence["point"] = [int(x0 + offset[0] + template.shape[1] // 2),
-                            int(y0 + offset[1] + template.shape[0] // 2)]
-    evidence["visible"] = bool(score >= NCC_MIN)
-    if not evidence["visible"] and score >= NCC_MIN / 2:
+        evidence["point"] = [
+            int(x0 + offset[0] + template.shape[1] // 2),
+            int(y0 + offset[1] + template.shape[0] // 2),
+        ]
+    evidence["visible"] = bool(score >= threshold)
+    if not evidence["visible"] and score >= threshold / 2:
         evidence["reason"] = "low_score"
     return evidence
 
@@ -514,14 +548,18 @@ def identify(frame_bgr, config=None) -> dict:
                  "plate_pixels": [0] * (DECK_ROWS * DECK_COLS)},
         "note": None,
     }
+    source_size = None
+    if frame_bgr is not None and hasattr(frame_bgr, "shape") and len(frame_bgr.shape) >= 2:
+        source_size = (int(frame_bgr.shape[1]), int(frame_bgr.shape[0]))
+        result["source_size"] = [source_size[0], source_size[1]]
     frame = to_reference(frame_bgr)
     if frame is None:
         result["note"] = "抓不到炉石画面"
         return result
     gray = _gray(frame)
-    traditional = _visible(gray, traditional_box(config), "traditional")
-    deck_title = _visible(gray, deck_select_title_box(config), "deck_select_title")
-    start = _visible(gray, start_box(config), "start")
+    traditional = _visible(gray, traditional_box(config), "traditional", source_size=source_size)
+    deck_title = _visible(gray, deck_select_title_box(config), "deck_select_title", source_size=source_size)
+    start = _visible(gray, start_box(config), "start", source_size=source_size)
     plate = plate_pixels(frame, config)
     slots_found = sum(1 for value in plate if value >= DECK_PLATE_MIN_PIXELS)
     result["traditional"] = traditional
@@ -572,7 +610,8 @@ def identify(frame_bgr, config=None) -> dict:
         for item in (traditional, deck_title, start):
             reason = item.get("reason")
             if reason:
-                result["note"] = f"{REASON_TEXT.get(reason, reason)}（score={item['score']}）"
+                size_note = f"，客户区={source_size[0]}×{source_size[1]}" if source_size else ""
+                result["note"] = f"{REASON_TEXT.get(reason, reason)}（score={item['score']}{size_note}）"
                 break
     return result
 
@@ -1289,12 +1328,12 @@ def learn_template(kind: str = "all", *, frame=None, config=None) -> dict:
                              f"画面还没正常显示或界面不对，已保留原模板")
             continue
         try:
-            TEMPLATE_DIR.mkdir(parents=True, exist_ok=True)
+            USER_TEMPLATE_DIR.mkdir(parents=True, exist_ok=True)
             ok, buffer = cv2.imencode(".png", patch)
             if not ok:
                 refused[name] = "PNG 编码失败"
                 continue
-            (TEMPLATE_DIR / TEMPLATE_FILE[name]).write_bytes(buffer.tobytes())
+            (USER_TEMPLATE_DIR / TEMPLATE_FILE[name]).write_bytes(buffer.tobytes())
         except Exception as exc:
             refused[name] = f"写盘失败：{exc}"
             continue

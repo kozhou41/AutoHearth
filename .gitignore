@@ -14,6 +14,10 @@ log/
 logs/
 plugins/
 ui_config.json
+ui_config.db
+ui_config.db-wal
+ui_config.db-shm
+ui_templates/
 cumulative_stats.json
 ui_log_last.txt
 cards.json

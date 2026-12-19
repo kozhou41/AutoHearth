@@ -19,26 +19,17 @@ function findRceditWin() {
 function patchWindowsExecutableManifest(context) {
   const exePath = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.exe`);
   if (!fs.existsSync(exePath)) return;
-  try {
-    const raw = fs.readFileSync(exePath);
-    if (raw.includes(Buffer.from('requireAdministrator', 'ascii'))) {
-      console.log(`[afterPack] requireAdministrator already present -> ${exePath}`);
-      return;
-    }
-  } catch {
-    // Fall through to rcedit patch
-  }
   const rcedit = findRceditWin();
   if (!rcedit) {
     console.warn('[afterPack] rcedit-x64.exe not found; skipping manifest/icon patch');
     return;
   }
   const iconPath = path.join(__dirname, 'build', 'icon.ico');
-  const args = [exePath, '--set-requested-execution-level', 'requireAdministrator'];
+  const args = [exePath, '--set-requested-execution-level', 'asInvoker'];
   if (fs.existsSync(iconPath)) {
     args.push('--set-icon', iconPath);
   }
-  console.log(`[afterPack] rcedit requireAdministrator -> ${exePath}`);
+  console.log(`[afterPack] rcedit asInvoker (on-demand UAC) -> ${exePath}`);
   execFileSync(rcedit, args, { stdio: 'inherit' });
 }
 

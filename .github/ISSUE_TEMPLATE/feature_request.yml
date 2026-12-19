@@ -1,0 +1,33 @@
+name: 💡 功能建议 / Feature Request
+description: 提出新功能、交互优化、卡组适配或开放 SDK 能力建议
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与痛点 / Problem or Use Case
+      description: 请说明你希望解决什么场景下的问题
+      placeholder: "例如：在 xxx 场景下，目前缺少..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案 / Proposed Solution
+      description: 描述你期望的交互、配置或接口形态（可附参考截图）
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 涉及平台 / Platform
+      options:
+        - Windows & macOS 双端
+        - 仅 Windows
+        - 仅 macOS
+        - 开放 SDK / 命令行
+    validations:
+      required: false

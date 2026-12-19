@@ -303,6 +303,21 @@ def api_start(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
                 return {"ok": False, "error": f"未知的推荐来源或训练套牌：{req_strat}"}
         if not cfg_mod.strategy_setting():
             return {"ok": False, "error": "请先在界面上方下拉列表中选择当前使用的训练套牌！"}
+        if sys.platform == "win32" and not state.IS_ADMIN:
+            hs_elev = state.is_process_elevated("Hearthstone.exe")
+            box_elev = state.is_process_elevated("HSAng.exe")
+            if hs_elev is True:
+                return {
+                    "ok": False,
+                    "need_elevation": True,
+                    "error": "检测到《炉石传说》正以管理员身份运行，标准权限无法向其发送鼠标点击（Windows UIPI 限制）。请点击「以管理员身份授权并重启」后再启动挂机。",
+                }
+            if cfg_mod.uses_box_ai() or box_elev is True:
+                return {
+                    "ok": False,
+                    "need_elevation": True,
+                    "error": "网易炉石盒子（HSAng.exe）以管理员权限运行，其悬浮层可能触发 Windows UIPI 拦截标准权限鼠标点击。请点击「以管理员身份授权并重启」后再使用盒子模式挂机。",
+                }
         if not keep_schedule:
             state.CTRL.schedule = {"start": None, "end": None}
         state.CTRL.starting = True

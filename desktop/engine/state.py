@@ -93,6 +93,64 @@ def is_admin() -> bool:
 IS_ADMIN = is_admin()
 
 
+def is_process_elevated(process_name: str = "Hearthstone.exe") -> Optional[bool]:
+    """Check on Windows whether a running process (e.g. Hearthstone.exe) is elevated (UIPI check).
+
+    Returns True if elevated, False if running as standard user, or None if not running / non-Windows.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        import psutil
+    except ImportError:
+        return None
+    target_pid = None
+    low = process_name.lower()
+    for proc in psutil.process_iter(["pid", "name"]):
+        try:
+            if str(proc.info.get("name") or "").lower() == low:
+                target_pid = int(proc.info["pid"])
+                break
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    if target_pid is None:
+        return None
+    try:
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        TOKEN_QUERY = 0x0008
+        TokenElevation = 20
+        kernel32 = ctypes.windll.kernel32
+        advapi32 = ctypes.windll.advapi32
+        hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, target_pid)
+        if not hproc:
+            # Access denied opening a higher-integrity process from a non-admin token -> elevated
+            err = ctypes.get_last_error()
+            return True if err == 5 else None
+        try:
+            htoken = ctypes.c_void_p()
+            if not advapi32.OpenProcessToken(hproc, TOKEN_QUERY, ctypes.byref(htoken)):
+                return True if not IS_ADMIN else None
+            try:
+                elevation = ctypes.c_uint32(0)
+                ret_len = ctypes.c_uint32(0)
+                ok = advapi32.GetTokenInformation(
+                    htoken,
+                    TokenElevation,
+                    ctypes.byref(elevation),
+                    ctypes.sizeof(elevation),
+                    ctypes.byref(ret_len),
+                )
+                if ok:
+                    return bool(elevation.value)
+            finally:
+                kernel32.CloseHandle(htoken)
+        finally:
+            kernel32.CloseHandle(hproc)
+    except Exception:
+        return None
+    return None
+
+
 # ---------------------------------------------------------------- Controller & Shared Locks
 class Controller:
     def __init__(self) -> None:
@@ -609,6 +667,15 @@ def save_config(cfg: dict[str, Any]) -> None:
         log("WARN", f"配置保存失败：{exc}")
 
 
+def save_config_keys(patch: dict[str, Any]) -> dict[str, Any]:
+    """Row-level atomic SQLite update for specific top-level config keys."""
+    try:
+        return cfg_mod.update_ui_config_keys(patch, CONFIG_PATH)
+    except Exception as exc:
+        log("WARN", f"配置局部保存失败：{exc}")
+        return load_config()
+
+
 def apply_constants(name: str, log_root: str) -> None:
     """Propagate active BattleTag and Logs dir into operator constants and live LogState."""
     from hshelm_operator.actuator.constants import constants as cc
@@ -632,8 +699,7 @@ def apply_constants(name: str, log_root: str) -> None:
 
 
 def persist_schedule(start_dt: Optional[datetime], end_dt: Optional[datetime]) -> None:
-    with cfg_mod._UI_CONFIG_LOCK:
-        cfg = load_config()
-        cfg["schedule_start"] = start_dt.isoformat(timespec="minutes") if start_dt else None
-        cfg["schedule_end"] = end_dt.isoformat(timespec="minutes") if end_dt else None
-        save_config(cfg)
+    save_config_keys({
+        "schedule_start": start_dt.isoformat(timespec="minutes") if start_dt else None,
+        "schedule_end": end_dt.isoformat(timespec="minutes") if end_dt else None,
+    })

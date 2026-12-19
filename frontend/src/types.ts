@@ -163,6 +163,7 @@ export interface StatusSnapshot {
   uptime_seconds: number;
   version: { name: string; version: string; label: string };
   is_admin?: boolean;
+  hs_elevated?: boolean | null;
   running: boolean;
   starting: boolean;
   phase: 'idle' | 'waiting' | 'playing' | 'stopping' | 'finished' | string;

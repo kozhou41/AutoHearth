@@ -209,6 +209,23 @@ def _restore_rng_state(rng: random.Random, raw: Any) -> bool:
         return False
 
 
+def _metric_scalar(value: Any) -> float:
+    """Safely convert CUDA/MPS/CPU scalar torch.Tensor or numeric metric to a host Python float."""
+    if hasattr(value, "detach"):
+        value = value.detach()
+    if hasattr(value, "cpu"):
+        value = value.cpu()
+    if hasattr(value, "item"):
+        return float(value.item())
+    return float(value)
+
+
+def _mean_metric(updates: list[dict[str, Any]], key: str) -> float:
+    if not updates:
+        return 0.0
+    return float(np.mean([_metric_scalar(u[key]) for u in updates]))
+
+
 def _load_resume_state(out_dir: Path) -> Optional[dict[str, Any]]:
     path = out_dir / RESUME_STATE_FILENAME
     if not path.is_file():
@@ -915,10 +932,10 @@ def run_online_training(job: dict[str, Any], should_stop, should_pause=None) -> 
                 replay_files.append(round_shard_rel_paths)
                 del rollout_policy
 
-                pg_loss = float(np.mean([u["pg_loss"] for u in updates])) if updates else 0.0
-                vf_loss = float(np.mean([u["vf_loss"] for u in updates])) if updates else 0.0
-                entropy_val = float(np.mean([u["entropy"] for u in updates])) if updates else 0.0
-                policy_steps = int(sum(u["policy_steps"] for u in updates) // max(1, args.update_epochs))
+                pg_loss = _mean_metric(updates, "pg_loss")
+                vf_loss = _mean_metric(updates, "vf_loss")
+                entropy_val = _mean_metric(updates, "entropy")
+                policy_steps = int(sum(int(_metric_scalar(u["policy_steps"])) for u in updates) // max(1, args.update_epochs))
                 round_game_count = len(round_games)
 
                 del round_games, train_games, _val_games, replay_games, update_games, adv, indices_all, updates, results_by_opp
@@ -1342,10 +1359,10 @@ def run_offline_training(job: dict[str, Any], should_stop, should_pause=None) ->
                     )
                 )
 
-            pg_loss = float(np.mean([u["pg_loss"] for u in updates])) if updates else 0.0
-            vf_loss = float(np.mean([u["vf_loss"] for u in updates])) if updates else 0.0
-            entropy_val = float(np.mean([u["entropy"] for u in updates])) if updates else 0.0
-            policy_steps = int(sum(u["policy_steps"] for u in updates))
+            pg_loss = _mean_metric(updates, "pg_loss")
+            vf_loss = _mean_metric(updates, "vf_loss")
+            entropy_val = _mean_metric(updates, "entropy")
+            policy_steps = int(sum(int(_metric_scalar(u["policy_steps"])) for u in updates))
             del updates, order
             _release_accelerator_memory(device)
             emit_log(

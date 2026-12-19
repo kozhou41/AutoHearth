@@ -26,8 +26,9 @@ from typing import Optional
 
 # 仓库根目录 = 本文件所在目录（ui_config.json / cards.json / web/ 都在这里）。
 from hshelm_operator.paths import resolve_runtime_dir as _resolve_runtime_dir
+from hshelm_operator.perception import config_store as _config_store
 ROOT = _resolve_runtime_dir()
-# 用户配置持久化文件路径（Web 控制台 / 校准工具读写，与代码默认值分层合并）。
+# 用户配置持久化文件路径（以内置 SQLite ui_config.db 为事务主存储，并原子镜像 ui_config.json 兼容旧读取方）。
 CONFIG_PATH = ROOT / "ui_config.json"
 _DEFAULT_CONFIG_PATH = CONFIG_PATH
 
@@ -38,53 +39,33 @@ _UI_CONFIG_LOCK = threading.RLock()
 _UI_CONFIG_CACHE: tuple[str, int, int, str] | None = None
 
 
-def atomic_write_ui_config(data: dict, config_path: Path | None = None) -> None:
-    """原子持久化 ui_config.json（写临时文件 + os.replace），防止并发读写导致 0 字节清空。"""
+def update_ui_config_keys(patch: dict, config_path: Path | None = None) -> dict:
+    """按字段原子写入内置 SQLite 配置库（BEGIN IMMEDIATE + WAL），并发修改互不覆盖。"""
     global _UI_CONFIG_CACHE
     target = Path(config_path) if config_path is not None else CONFIG_PATH
-    payload = json.dumps(data, ensure_ascii=False, indent=2)
     with _UI_CONFIG_LOCK:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.parent / f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp"
-        try:
-            tmp.write_text(payload, encoding="utf-8")
-            os.replace(tmp, target)
-        finally:
-            if tmp.exists():
-                try:
-                    tmp.unlink()
-                except OSError:
-                    pass
+        merged = _config_store.update_keys(target, dict(patch), mirror_json=True)
+        _UI_CONFIG_CACHE = None
+        return merged
+
+
+def atomic_write_ui_config(data: dict, config_path: Path | None = None) -> None:
+    """原子持久化配置到 SQLite 主库（ui_config.db）并同步原子镜像 ui_config.json。"""
+    global _UI_CONFIG_CACHE
+    target = Path(config_path) if config_path is not None else CONFIG_PATH
+    with _UI_CONFIG_LOCK:
+        _config_store.replace_all(target, dict(data), mirror_json=True)
         _UI_CONFIG_CACHE = None
 
 
 def _read_ui_config_file(config_path: Path | None = None) -> tuple[dict, bool]:
-    """读取 ui_config.json，返回 (dict, parse_failed)。
-
-    遇到瞬时半写/竞争时重试一次，避免偶发读到空内容时误判为空配置。
-    """
+    """从 SQLite 配置库（兼容首次从 ui_config.json 自动迁移）读取配置，返回 (dict, parse_failed)。"""
     target = Path(config_path) if config_path is not None else CONFIG_PATH
-    if not target.is_file():
-        return {}, False
-    for attempt in range(2):
-        try:
-            raw_text = target.read_text(encoding="utf-8")
-            data = json.loads(raw_text)
-            return (data if isinstance(data, dict) else {}), False
-        except Exception:
-            if attempt == 0:
-                time.sleep(0.02)
-                continue
-            return {}, True
-    return {}, True
+    return _config_store.read_all(target)
 
 
 def _load_ui_config() -> dict:
-    """读取 ui_config.json；缺失/非法时返回空 dict（走默认值）。
-
-    基于 (路径, st_mtime_ns, st_size) 做进程内缓存，文件未变更时不重复读盘，
-    保存后立即失效以保持热生效语义；每次返回新解析的 dict，避免调用方共享可变对象。
-    """
+    """读取用户配置（SQLite WAL 事务一致读）；缺失/非法时返回空 dict（走默认值）。"""
     global _UI_CONFIG_CACHE
     if (
         os.environ.get("HSLEGEND_IGNORE_UI_CONFIG") == "1"
@@ -92,34 +73,12 @@ def _load_ui_config() -> dict:
     ):
         return {}
     with _UI_CONFIG_LOCK:
-        for attempt in range(2):
-            try:
-                path_key = str(CONFIG_PATH)
-                st = CONFIG_PATH.stat()
-                cache = _UI_CONFIG_CACHE
-                if (
-                    cache is not None
-                    and cache[0] == path_key
-                    and cache[1] == st.st_mtime_ns
-                    and cache[2] == st.st_size
-                ):
-                    raw_text = cache[3]
-                else:
-                    raw_text = CONFIG_PATH.read_text(encoding="utf-8")
-                    data = json.loads(raw_text)
-                    _UI_CONFIG_CACHE = (path_key, st.st_mtime_ns, st.st_size, raw_text)
-                    return data if isinstance(data, dict) else {}
-                data = json.loads(raw_text)
-                return data if isinstance(data, dict) else {}
-            except FileNotFoundError:
-                return {}
-            except Exception:
-                _UI_CONFIG_CACHE = None
-                if attempt == 0:
-                    time.sleep(0.02)
-                    continue
-                return {}
-        return {}
+        try:
+            data, _failed = _config_store.read_all(CONFIG_PATH)
+            return dict(data) if isinstance(data, dict) else {}
+        except Exception:
+            _UI_CONFIG_CACHE = None
+            return {}
 
 
 # 模块加载时缓存的 ui_config.json 内容（用于 USER_NAME / 日志目录等一次性设置）。

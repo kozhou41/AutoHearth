@@ -119,3 +119,25 @@ def test_concurrent_theme_and_settings_saves_preserve_all_keys(tmp_path, monkeyp
     assert final_data["theme_mode"] in ("light", "dark")
     assert "delays" in final_data and "post_action_delay_seconds" in final_data["delays"]
     assert final_data["human_like"]["post_delay_min"] == 0.45
+    # Verify built-in SQLite WAL store is created and holds all keys consistently.
+    db_path = cfg_path.with_suffix(".db")
+    assert db_path.is_file()
+
+
+def test_sqlite_config_row_level_update_preserves_unrelated_keys(tmp_path):
+    from hshelm_operator.perception import config_store
+
+    cfg_path = tmp_path / "ui_config.json"
+    cfg_path.write_text(json.dumps({"name": "Hero#7777", "strategy": "hsbox"}), encoding="utf-8")
+
+    # Migrate + update only theme_mode row
+    out = config_store.update_keys(cfg_path, {"theme_mode": "dark"})
+    assert out["name"] == "Hero#7777"
+    assert out["strategy"] == "hsbox"
+    assert out["theme_mode"] == "dark"
+
+    # Update only delays row
+    out2 = config_store.update_keys(cfg_path, {"delays": {"post_action_delay_seconds": 0.8}})
+    assert out2["name"] == "Hero#7777"
+    assert out2["theme_mode"] == "dark"
+    assert out2["delays"]["post_action_delay_seconds"] == 0.8

@@ -127,22 +127,93 @@ def _terminate(proc) -> None:
         proc.terminate()
 
 
+def _spawn_elevated(exe_path: str, port: int | None = None) -> None:
+    """Windows 按需 UAC 提权启动盒子（使用 UTF-16LE EncodedCommand 保证中文路径与 --remote-debugging-port 参数可靠透传）。"""
+    import base64
+    import ctypes
+
+    cwd = str(Path(exe_path).parent)
+    exe_ps = exe_path.replace("'", "''")
+    cwd_ps = cwd.replace("'", "''")
+    if port is not None:
+        ps_script = (
+            f"Start-Process -FilePath '{exe_ps}' -WorkingDirectory '{cwd_ps}' "
+            f"-ArgumentList '--remote-debugging-port={int(port)}'"
+        )
+    else:
+        ps_script = f"Start-Process -FilePath '{exe_ps}' -WorkingDirectory '{cwd_ps}'"
+    encoded = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
+    ret = ctypes.windll.shell32.ShellExecuteW(
+        None,
+        "runas",
+        "powershell.exe",
+        f"-NoProfile -WindowStyle Hidden -EncodedCommand {encoded}",
+        cwd,
+        0,
+    )
+    if int(ret) <= 32:
+        raise PermissionError(f"USER_CANCELLED_UAC (ShellExecuteW={ret})")
+
+
+def _restart_elevated(exe_path: str, port: int | None = None) -> None:
+    """单次按需 UAC 提权结束旧 HSAng.exe 及其子进程并拉起新实例（UTF-16LE EncodedCommand 防中文路径乱码）。"""
+    import base64
+    import ctypes
+
+    cwd = str(Path(exe_path).parent)
+    exe_ps = exe_path.replace("'", "''")
+    cwd_ps = cwd.replace("'", "''")
+    proc_stem = Path(PROCESS_NAME).stem.replace("'", "''")
+    if port is not None:
+        start_stmt = (
+            f"Start-Process -FilePath '{exe_ps}' -WorkingDirectory '{cwd_ps}' "
+            f"-ArgumentList '--remote-debugging-port={int(port)}'"
+        )
+    else:
+        start_stmt = f"Start-Process -FilePath '{exe_ps}' -WorkingDirectory '{cwd_ps}'"
+    ps_script = (
+        f"Get-Process '{proc_stem}*' -ErrorAction SilentlyContinue | "
+        "Stop-Process -Force -ErrorAction SilentlyContinue; "
+        "Start-Sleep -Seconds 2; "
+        + start_stmt
+    )
+    encoded = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
+    ret = ctypes.windll.shell32.ShellExecuteW(
+        None,
+        "runas",
+        "powershell.exe",
+        f"-NoProfile -WindowStyle Hidden -EncodedCommand {encoded}",
+        cwd,
+        0,
+    )
+    if int(ret) <= 32:
+        raise PermissionError(f"USER_CANCELLED_UAC (ShellExecuteW={ret})")
+
+
 def _spawn(exe_path: str, port: int | None = None) -> None:
-    """启动盒子；DETACHED_PROCESS 让它脱离自动化进程，脚本退出后盒子继续留着。"""
+    """启动盒子；DETACHED_PROCESS 让它脱离自动化进程，脚本退出后盒子继续留着。
+    Windows 标准权限遇到 WinError 740（目标要求提权）时自动走按需 UAC（ShellExecuteW runas）。
+    """
     flags = int(getattr(subprocess, "DETACHED_PROCESS", 0))
     flags |= int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
     cmd = [exe_path]
     if port is not None:
         cmd.append(f"--remote-debugging-port={int(port)}")
-    subprocess.Popen(
-        cmd,
-        cwd=str(Path(exe_path).parent),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        close_fds=True,
-        creationflags=flags,
-    )
+    try:
+        subprocess.Popen(
+            cmd,
+            cwd=str(Path(exe_path).parent),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=flags,
+        )
+    except OSError as exc:
+        if os.name == "nt" and getattr(exc, "winerror", None) == 740:
+            _spawn_elevated(exe_path, port)
+            return
+        raise
 
 
 def _result(ok: bool, action: str, message: str, **extra) -> dict:
@@ -238,6 +309,7 @@ def launch_box_for_mode(
                     exe_path="",
                 )
             restarted = False
+            spawned_via_elevated_restart = False
             if procs and should_restart:
                 for proc in procs:
                     try:
@@ -253,22 +325,44 @@ def launch_box_for_mode(
                     except Exception:
                         remaining = []
                 restarted = True
-            try:
-                (spawn or _spawn)(exe_path, None)
-            except Exception as exc:
-                if getattr(exc, "winerror", None) == 740 or "740" in str(exc):
+                if remaining and os.name == "nt" and spawn is None and terminate is None:
+                    try:
+                        _restart_elevated(exe_path, None)
+                        spawned_via_elevated_restart = True
+                    except PermissionError:
+                        return _result(
+                            False,
+                            "need_elevation",
+                            "已取消管理员授权，未能重启正在以管理员身份运行的炉石盒子。",
+                            exe_path=exe_path,
+                            need_elevation=True,
+                        )
+            if not spawned_via_elevated_restart:
+                try:
+                    (spawn or _spawn)(exe_path, None)
+                except PermissionError:
+                    return _result(
+                        False,
+                        "need_elevation",
+                        "已取消管理员授权，未能启动炉石盒子（HSAng.exe 需要按需提权）。",
+                        exe_path=exe_path,
+                        need_elevation=True,
+                    )
+                except Exception as exc:
+                    if getattr(exc, "winerror", None) == 740 or "740" in str(exc):
+                        return _result(
+                            False,
+                            "need_elevation",
+                            "启动炉石盒子（HSAng.exe）需要管理员权限（WinError 740），请允许按需提权或以管理员身份重启炉石星舵。",
+                            exe_path=exe_path,
+                            need_elevation=True,
+                        )
                     return _result(
                         False,
                         "spawn_failed",
-                        "启动炉石盒子（HSAng.exe）需要管理员权限（WinError 740），请以管理员身份重启炉石星舵。",
+                        f"启动炉石盒子失败：{type(exc).__name__}: {exc}",
                         exe_path=exe_path,
                     )
-                return _result(
-                    False,
-                    "spawn_failed",
-                    f"启动炉石盒子失败：{type(exc).__name__}: {exc}",
-                    exe_path=exe_path,
-                )
             verb = "重启" if restarted else "启动"
             return _result(
                 True,
@@ -382,6 +476,7 @@ def _ensure_box_debug(
 
     procs = list((running_processes or _box_processes)())
     restarted = False
+    spawned_via_elevated_restart = False
     if procs:
         if not restart_if_running:
             return _result(
@@ -416,24 +511,45 @@ def _ensure_box_debug(
             except Exception:
                 remaining = []
         restarted = True
+        if remaining and os.name == "nt" and spawn is None and terminate is None:
+            try:
+                _restart_elevated(exe_path, port)
+                spawned_via_elevated_restart = True
+            except PermissionError:
+                return _result(
+                    False,
+                    "need_elevation",
+                    f"已取消管理员授权，未能重启炉石盒子并开启 DOM 调试端口 {port}。",
+                    exe_path=exe_path,
+                    need_elevation=True,
+                )
 
-    try:
-        (spawn or _spawn)(exe_path, port)
-    except Exception as exc:
-        if getattr(exc, "winerror", None) == 740 or "740" in str(exc):
+    if not spawned_via_elevated_restart:
+        try:
+            (spawn or _spawn)(exe_path, port)
+        except PermissionError:
+            return _result(
+                False,
+                "need_elevation",
+                f"已取消管理员授权，未能启动 HSAng.exe --remote-debugging-port={int(port)}。",
+                exe_path=exe_path,
+                need_elevation=True,
+            )
+        except Exception as exc:
+            if getattr(exc, "winerror", None) == 740 or "740" in str(exc):
+                return _result(
+                    False,
+                    "need_elevation",
+                    "启动 HSAng.exe 需要管理员权限（WinError 740）：请允许按需 UAC 提权或以管理员身份重启炉石星舵。",
+                    exe_path=exe_path,
+                    need_elevation=True,
+                )
             return _result(
                 False,
                 "spawn_failed",
-                "启动 HSAng.exe 需要管理员权限（WinError 740）：请以管理员身份运行炉石星舵，"
-                f"或手动执行 HSAng.exe --remote-debugging-port={int(port)}。",
+                f"启动 HSAng.exe 失败：{type(exc).__name__}: {exc}",
                 exe_path=exe_path,
             )
-        return _result(
-            False,
-            "spawn_failed",
-            f"启动 HSAng.exe 失败：{type(exc).__name__}: {exc}",
-            exe_path=exe_path,
-        )
 
     deadline = clock() + max(0.5, float(startup_timeout))
     while clock() < deadline:

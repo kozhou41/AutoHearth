@@ -1,0 +1,96 @@
+name: 🐛 问题反馈 / Bug Report
+description: 反馈运行报错、卡死、识别异常、模型训练/推理或兼容性问题（请附上截图与日志）
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！为了帮助我们一次性复现并定位问题，请务必附上 **完整问题描述、关键截图、以及导出的日志压缩包**。
+        > 日志导出方式：应用内进入 **「定时与系统 → 导出诊断日志 (.zip)」**，或在 Windows 右下角托盘右键 **「打开日志目录」** 打包 `logs/` 目录。
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统 / OS
+      options:
+        - Windows 11 (x64)
+        - Windows 10 (x64)
+        - macOS Apple Silicon (M1/M2/M3/M4)
+        - 其他 (请在下方注明)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 应用版本 / App Version
+      description: 可在软件左上角、安装包文件名或「关于」页面查看
+      placeholder: "例如：v1.4.0-beta.2（安装版 / 便携版 / 源码运行）"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: 使用的决策模式 / Decision Mode
+      options:
+        - HearthPilot（内置官方模型）
+        - HearthPilot（自定义/魔改模型或引擎）
+        - 炉石盒子 OCR
+        - 炉石盒子 DOM (9222)
+        - 开放 SDK 外部策略插件
+        - 本地模型训练 / 配对评测
+        - 安装 / 启动 / 环境初始化问题
+    validations:
+      required: true
+
+  - type: input
+    id: hardware
+    attributes:
+      label: 显卡与屏幕分辨率（选填，识别/CUDA 问题必填）
+      placeholder: "例如：RTX 4060 (驱动 560.94)，炉石窗口 1920x1080 / 1280x720"
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤 / Description & Steps to Reproduce
+      description: 请描述期望行为、实际现象以及触发步骤
+      placeholder: |
+        1. 打开炉石星舵并选择 xxx 模式...
+        2. 点击「开始挂机」/「启动盒子」/「开始训练」...
+        3. 实际出现报错/卡在某一步...
+    validations:
+      required: true
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: 关键截图 / Screenshots（请直接粘贴或拖拽图片到下方）
+      description: 建议包含：炉石星舵主界面/报错弹窗截图 + 当时《炉石传说》或炉石盒子画面截图
+      placeholder: "直接在此处粘贴（Ctrl+V / Cmd+V）或拖拽上传截图…"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 诊断日志压缩包或报错日志 / Logs（请拖拽 .zip 日志包或粘贴关键日志）
+      description: 请将应用内导出的日志压缩包 (.zip) 拖入下方，或粘贴完整报错堆栈
+      placeholder: "拖拽导出日志 .zip 到此处，或粘贴 logs/ 中的报错内容…"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认 / Checklist
+      options:
+        - label: 我已附上清晰的现场截图（软件界面 / 报错信息 / 游戏画面）
+          required: true
+        - label: 我已附上导出的诊断日志压缩包或完整报错日志
+          required: true
+        - label: 我已搜索过现有 Issues，确认该问题尚未被重复提交
+          required: false

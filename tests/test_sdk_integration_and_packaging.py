@@ -205,7 +205,7 @@ def test_electron_packaging_config_and_cold_start_import_smoke(tmp_path: Path):
     shutil.copytree(
         REPO_ROOT / "packages",
         ws / "packages",
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache", "bin", "obj", "*.pt", "*.jsonl.zst"),
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache", "bin", "obj", "fasterstone", "goldens", "*.pt", "*.jsonl.zst"),
     )
 
     env = {

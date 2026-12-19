@@ -33,12 +33,13 @@
 
 ## Overview
 
-**HearthStoneHelm** is a cross-platform desktop client for **macOS Apple Silicon (`arm64`)** and **Windows 10 / 11 (`x64`)** that cleanly decouples an **offline neural-search & simulation engine (`hshelm-sim-pilot` / HearthPilot)**, a **battle-hardened perception & execution chassis (`hshelm-operator`)**, and an **MIT-licensed Open Strategy SDK (`hshelm-protocol`)**. Both platforms are **live-verified in Standard Legend ranked matches**.
+**HearthStoneHelm** is a cross-platform desktop client for **macOS Apple Silicon (`arm64`)** and **Windows 10 / 11 (`x64`)** featuring an offline neural-search & training engine (`hshelm-sim-pilot` / HearthPilot), a cross-platform perception & execution chassis (`hshelm-operator`), Windows Hearthstone Box DOM/OCR strategies (`hshelm-strategies`), and an MIT-licensed Open Strategy SDK (`hshelm-protocol`). Both platforms are **live-verified in Standard Legend ranked matches**.
 
-Built on a **portless Electron stdio JSON-RPC architecture** with a **fully bundled runtime**, it eliminates port conflicts (`:8765`), firewall blocks, and multi-step dependency wizards:
+Key highlights:
 
-- **Zero-Setup Bundled Runtime & Portless Render Guard**: Ships with standalone Python 3.12, PyTorch, OpenCV, the `.NET 10` runtime, prebuilt `FasterStone` / `HsHelmSimHost` workers, a verified default checkpoint, and Windows PaddleOCR models—zero internet setup on first launch. Electron communicates directly with the modular `desktop/engine/` backend over stdio NDJSON (zero listening ports) and includes `render-guard.cjs` for automatic GPU crash / blank-screen diagnostics and software-render recovery.
-- **Built-in Local Model Training Center**: Train custom neural weights right inside the app (Apple Silicon `Metal MPS`, on-demand Windows `CUDA`, or `CPU`), schedule rounds from a time budget, paste custom 30-card deckstrings (with card art tiles & hover full-card preview), pause/resume training checkpoints, run mirrored same-seed paired evaluations (52-deck pool or single-deck specialist benchmarks) with learning curves, and manage `.pt` weights or `.zip` run backups.
+- **Zero-Setup Bundled Runtime & Pure IPC**: Ships with standalone Python 3.12 (including stdlib `sqlite3`), PyTorch, OpenCV, the `.NET 10` runtime, prebuilt `FasterStone` / `HsHelmSimHost` workers, a verified default checkpoint, and Windows PaddleOCR models—zero extra environment setup on first launch. Electron talks directly to the modular `desktop/engine/` backend over pure stdio IPC (zero local listening ports), backed by `render-guard.cjs` crash recovery and built-in SQLite transactional config persistence (zero lost settings under concurrent writes).
+- **Windows On-Demand UAC Elevation**: Launches as a standard user (`asInvoker`) with zero startup UAC prompts—training, evaluation, configuration, read-only AI hints, and standard-privilege gameplay work immediately; elevation is requested on demand only when launching/restarting Hearthstone Box or controlling an elevated game client.
+- **Built-in Local Model Training Center & Smart CUDA**: Train custom neural weights right inside the app with automatic hardware acceleration (Apple Silicon `Metal MPS`, smart Windows NVIDIA `cu132` / `cu128` / `cu124` auto-selection with RTX 50 Blackwell support and real GPU matmul pre-flight verification, or `CPU`), time-budget round scheduling, custom 30-card deckstrings with card art & full-card hover preview, pause/resume checkpoints, mirrored same-seed paired evaluations with learning curves, and `.zip` backups.
 - **Home-Screen Engine & Model Switching with Smart Deck Sync**: Switch **HearthPilot engine sources** (built-in official, uploaded `.zip` forks, or Git branch clones) and **inference checkpoints** (official weights, local runs, or zero-code portable `.pt2` bundles) right from the Cockpit—with one-click folder reveal, automatic deck sync when picking a single-deck model, and live `Decks.log` auto-follow of your real queued 30-card deck.
 - **Open SDK & External Strategy Plugins (MIT)**: Third-party developers can build custom Python or remote HTTP bots without touching PyTorch or `.NET` using [`packages/hshelm-strategy-template`](packages/hshelm-strategy-template), mount them via **Schedule & System → Open SDK · External Strategy Plugins** (local directory, `.zip`, or HTTP), run them in isolated subprocesses, and reuse the full perception, floating HUD, humanized clicker, and watchdog stack.
 - **Cross-Platform Floating HUD & Persistent Cumulative Stats**: Supports hands-free **Start Pilot** and read-only **AI Hint** with persistent cumulative win rate and match count; docks top-left in HearthPilot mode (with macOS fullscreen recreate-on-hide stability) and top-right in Windows Box modes so it never covers Box's panel.
@@ -62,7 +63,7 @@ Built on a **portless Electron stdio JSON-RPC architecture** with a **fully bund
 | :--- | :--- | :--- |
 | **macOS · Apple Silicon (`M1 / M2 / M3 / M4`, `arm64`)** | **✅ Fully Supported & Live-Verified** | **Primary officially supported platform** (macOS 14+ recommended; bundles Python 3.12, PyTorch `Metal MPS`, `.NET 10` runtime & default checkpoint). Includes native Quartz `CGWindowList` / `CGEvent` drag input, `16:9` & `16:10` fullscreen letterbox black-bar mapping, Apple `Vision.framework` detection, and Battle.net reconnect/patch recovery. |
 | **macOS · Intel (`x86_64`)** | **⚠️ Untested / Community** | Lacks Apple Silicon `MPS` hardware acceleration and prebuilt `x64` installers. An **Apple Silicon (M-Series) Mac** is strongly recommended. |
-| **Windows 10 / 11 (`x64`)** | **✅ Fully Supported & Live-Verified** | **Officially supported platform**. Setup & Portable `.exe` packages embed a `requireAdministrator` UAC manifest, standalone Python 3.12, CPU PyTorch, `.NET 10` runtime, PaddleOCR models, and VC++ runtimes; supports **HearthPilot**, **Box DOM (`9222`)**, and **Box OCR**, plus optional on-demand CUDA download under **Model Training**. |
+| **Windows 10 / 11 (`x64`)** | **✅ Fully Supported & Live-Verified** | **Officially supported platform**. Setup & Portable `.exe` packages bundle standalone Python 3.12 (with built-in SQLite), CPU PyTorch, `.NET 10` runtime, PaddleOCR models, and VC++ runtimes; starts as standard user (`asInvoker`) with on-demand UAC when launching Box or controlling an elevated game client; supports **HearthPilot**, **Box DOM (`9222`)**, and **Box OCR**, plus smart on-demand CUDA (`cu132`/`cu128`/`cu124`, GTX 16 through RTX 50 Blackwell). |
 
 ---
 
@@ -73,7 +74,7 @@ Built on a **portless Electron stdio JSON-RPC architecture** with a **fully bund
 Download from [Latest Stable Release](https://github.com/xingbofeng/HearthStoneHelm/releases/latest) or [All Releases / Beta Pre-releases](https://github.com/xingbofeng/HearthStoneHelm/releases):
 
 - **macOS Apple Silicon**: Download `HearthStoneHelm-*-arm64.dmg` (or `*-arm64-mac.zip`), drag `HearthStoneHelm.app` into `/Applications`, and launch. If prompted on first launch, grant **Accessibility** and **Screen Recording** under **System Settings → Privacy & Security** to enter the Cockpit (or click **Training only** to skip game permissions).
-- **Windows 10 / 11 (`x64`)**: Download `HearthStoneHelm-Setup-*-win-x64.exe` or `HearthStoneHelm-Portable-*-win-x64.exe` and approve the UAC prompt to enter the Cockpit directly:
+- **Windows 10 / 11 (`x64`)**: Download `HearthStoneHelm-Setup-*-win-x64.exe` or `HearthStoneHelm-Portable-*-win-x64.exe` and double-click to enter the Cockpit directly as a standard user (UAC is requested on demand only when launching Hearthstone Box or controlling an elevated game window):
   - **HearthPilot Local Model**: Runs directly from `Power.log` without Hearthstone Box (CPU by default; NVIDIA users can install CUDA acceleration on demand from **Model Training**).
   - **Box DOM (port `9222`) / Box OCR**: Install Hearthstone Box separately; includes one-click Launch Box, Validate Regions, Calibrate Regions, Align `1920×1080`, and Box disconnect watchdog recovery.
 
@@ -127,11 +128,24 @@ To drive *Hearthstone* with your own Python bot, rule searcher, RL service, or L
    - Mount a local directory / `.zip` (isolated UTF-8 JSON-Lines subprocess with one-click hot reload) or register a **Remote HTTP** endpoint;
    - Once mounted, **External Strategy (SDK)** appears in the Cockpit's **Decision Mode** selector with automatic anti-rope fallback protection if a plugin times out.
 
-### 6. Portless Engine Lifecycle & Crash Protection
+### 6. Pure IPC Engine Lifecycle & Crash Protection
 
-- **Zero Listening Ports**: Electron spawns the bundled `desktop/engine/rpc_server.py` and communicates strictly over stdio NDJSON—never binding `:8765` or any TCP port.
+- **Pure Stdio IPC**: Electron spawns the bundled `desktop/engine/rpc_server.py` and communicates strictly over stdio IPC—zero listening TCP ports and zero local firewall/proxy interference.
 - **Render Guard**: `desktop/render-guard.cjs` monitors load failures and GPU renderer crashes, surfacing an actionable diagnostic screen with one-click software-rendering fallback.
+- **Built-in SQLite Config Persistence**: All settings, strategy selections, and guardrails are persisted atomically via Python's bundled `sqlite3` database (preserved automatically across upgrades with zero concurrent write loss).
 - **Accidental-Close Protection**: Closing the window while a match is running hides it to the Dock/tray; closing while idle performs a clean shutdown and terminates all child workers.
+
+---
+
+## Reporting Issues & Diagnostics (Important)
+
+> [!IMPORTANT]
+> **Please report bugs, UI detection issues, or gameplay glitches via [GitHub Issues](https://github.com/xingbofeng/HearthStoneHelm/issues/new/choose) using the built-in issue template.**
+>
+> To help reproduce and fix issues quickly, please always include:
+> 1. **Clear description & reproduction steps**: OS (`macOS` / `Windows`), app version, active mode (`HearthPilot` / `Box DOM` / `Box OCR` / `External SDK`), and what happened right before the error.
+> 2. **Screenshots**: Capture the HearthStoneHelm UI, any error message, and the *Hearthstone* / Box window state.
+> 3. **Exported diagnostic logs**: Use **Schedule & System → Export Diagnostic Logs (.zip)** (or right-click the Windows tray icon → **Open Logs Folder**) and attach the log archive to your issue.
 
 ---
 
@@ -172,7 +186,7 @@ HearthStoneHelm/
 │   ├── bundled-runtime.cjs            #   Bundled Python / .NET 10 / simulator runtime resolver
 │   ├── render-guard.cjs               #   Renderer crash / GPU blank-screen diagnostic & software fallback
 │   ├── match-overlay.cjs              #   Adaptive translucent click-through HUD
-│   ├── afterPack.cjs                  #   Cross-platform packaging hook (macOS signing / Win UAC manifest)
+│   ├── afterPack.cjs                  #   Cross-platform packaging hook (macOS signing / Win bundled runtime & manifest)
 │   ├── engine/                        #   Modular portless backend (9 focused modules)
 │   │   ├── rpc_server.py              #     stdio NDJSON dispatcher & priority shutdown lane
 │   │   ├── automation.py              #     Pilot / AI Hint session orchestration & Box watchdog
@@ -198,7 +212,7 @@ HearthStoneHelm/
 │
 ├── scripts/                           # ★ Runtime packaging, model export & upstream sync tools
 │   ├── build_runtime.py               #   Cross-platform bundled Python / .NET / OCR / VC++ builder
-│   ├── cuda_runtime.py                #   Windows on-demand CUDA 13.2 PyTorch installer & verifier
+│   ├── cuda_runtime.py                #   Windows smart on-demand CUDA (cu132/cu128/cu124) installer & real GPU verifier
 │   ├── smoke_runtime.py               #   Packaged runtime smoke test (Python/PyTorch/model/simulator handshake)
 │   ├── export_portable_model.py       #   One-line zero-code portable .pt2 bundle exporter
 │   ├── export_sdk_repos.py            #   Standalone license-clean SDK repository exporter
@@ -264,7 +278,7 @@ make run-mac
 | **Local macOS** | `make build-mac-local` / `make install-mac` / `make run-mac` | Deep-signs with local `Apple Development` cert (preserving macOS TCC grants), installs to `/Applications`, and launches |
 | **Local macOS** | `make dmg-mac-local` / `make reset-mac-tcc` | Packages local bundled DMG/ZIP, or resets macOS TCC permissions to test fresh onboarding |
 | **Remote CI macOS** | `make release-mac` / `make ci-mac` | Signed CI release pipeline (forbids ad-hoc unless `ALLOW_ADHOC_RELEASE=1` is set) |
-| **Local Windows** | `make pack-win-local` / `make build-win-local` / `make run-win` | Local Windows unpacked / NSIS Setup / Portable builds with automatic `requireAdministrator` manifest check |
+| **Local Windows** | `make pack-win-local` / `make build-win-local` / `make run-win` | Local Windows unpacked / NSIS Setup / Portable builds with automatic `asInvoker` (on-demand UAC) manifest check |
 | **Remote CI Windows** | `make release-win` / `make ci-win` | Full Windows test, build, manifest verification & `SHA256SUMS.txt` generation |
 | **Upstream Sync** | `make upstream-check` / `make sync-pilot` / `make sync-arriver-dry` / `make sync-arriver` | Checks and syncs `HearthPilot` submodule & Gitee `hslegend-arriver` 3-way merges |
 | **Cleanup** | `make clean` | Cleans `frontend/dist`, `desktop/web-dist`, `desktop/release`, and `dist/` |

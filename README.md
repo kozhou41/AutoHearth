@@ -33,12 +33,13 @@
 
 ## 项目介绍
 
-**HearthStoneHelm（炉石星舵）** 是一个将 **离线神经网络蒙特卡洛/束搜索推理层（`hshelm-sim-pilot` / HearthPilot）**、**高可靠实战状态机操作层（`hshelm-operator`）** 与 **MIT 开放策略协议层（`hshelm-protocol`）** 严格解耦的双端《炉石传说》桌面客户端。现已完整支持 **macOS Apple Silicon（`arm64`）** 与 **Windows 10 / 11（`x64`）** 双平台，**双端均已通过标准天梯传说分段连续实机实战验证**。
+**HearthStoneHelm（炉石星舵）** 是一款支持 **macOS Apple Silicon（`arm64`）** 与 **Windows 10 / 11（`x64`）** 双平台的《炉石传说》智能桌面客户端，内置离线神经网络搜索与模拟训练引擎（`hshelm-sim-pilot` / HearthPilot）、跨平台对局感知与实战操作执行层（`hshelm-operator`）、炉石盒子 DOM/OCR 策略层（`hshelm-strategies`）以及开放策略协议（`hshelm-protocol`），**双端均已通过标准天梯传说分段连续实机实战验证**。
 
-新架构采用 **无端口 Electron stdio JSON-RPC** 与 **双端依赖随包发布** 设计，彻底告别 `:8765` 端口冲突与繁琐的本地环境折腾：
+核心特性一览：
 
-- **开箱即用 · 依赖随包发布 & 无端口防白屏**：安装包内置独立 Python 3.12、PyTorch、OpenCV、`.NET 10` 运行时、预编译 `FasterStone` / `HsHelmSimHost` 模拟器、默认官方模型与 Windows OCR 模型，首次启动无需联网安装依赖。Electron 通过 stdio NDJSON 直连内置引擎（零本地监听端口），并内建 `render-guard.cjs` 渲染崩溃/GPU 白屏自动回退软件渲染与诊断页。
-- **内置本地模型训练中心（在线自博弈 / 离线轨迹训练 · 同种子配对评测 · 模型管理）**：支持在桌面端零门槛训练专属卡组神经网络权重！自动识别硬件加速（Apple Silicon `Metal MPS` / Windows 按需 `CUDA` / `CPU`），按时间预算智能规划轮数、支持粘贴自定义 30 张套牌码（含卡画与悬停完整中文卡面预览）、断点暂停/恢复、同种子先后手配对评测与学习曲线分析、单卡组定向评测及 `.zip` 完整备份。
+- **开箱即用 · 随包运行时 & 纯 IPC 通信**：安装包内置独立 Python 3.12（含标准库 `sqlite3`）、PyTorch、OpenCV、`.NET 10` 运行时、预编译 `FasterStone` / `HsHelmSimHost` 模拟器、默认官方模型与 Windows OCR 模型，首次启动无需额外安装运行环境。桌面端与内置引擎采用纯进程间通信（Electron stdio IPC），不监听任何本地端口；内建 `render-guard.cjs` 渲染崩溃/白屏自动诊断与软件渲染兜底，以及内置 SQLite 配置存储（双端自带、原子并发读写零丢失）。
+- **Windows 按需申请管理员权限**：Windows 版默认以标准用户权限（`asInvoker`）静默启动，常规打开、参数配置、本地模型训练、配对评测、只读推荐及标准权限客户端挂机均免弹窗；仅在启动/重启炉石盒子或控制管理员权限游戏客户端时按需发起 UAC 提权。
+- **内置本地模型训练中心与智能 CUDA 加速**：支持在桌面端训练专属卡组神经网络权重！自动识别硬件加速（Apple Silicon `Metal MPS` / Windows NVIDIA 按驱动与架构智能匹配 `cu132` / `cu128` / `cu124` 含 RTX 50 系列 Blackwell 兼容与实机矩阵预检 / `CPU`），按时间预算智能规划轮数、支持粘贴自定义 30 张套牌码（含卡画与悬停完整中文卡面预览）、断点暂停/恢复、同种子先后手配对评测与学习曲线分析、单卡组定向评测及 `.zip` 完整备份。
 - **主页一键切换引擎与权重 · 智能联动实盘套牌**：作战中枢支持一键切换 **HearthPilot 引擎源码**（内置官方 / 上传 `.zip` 魔改版 / Git 分支拉取）与 **实战推理模型**（官方权重 / 本地训练 / 零源码便携 `.pt2` 推理包）；切到单卡组模型时自动联动对应套牌，进局后还会自动跟随 `Decks.log` 中的实盘 30 张构筑，不再因忘记切换套牌而错配。
 - **开放 SDK 与第三方外部策略插件（MIT 协议）**：开发者无需了解 PyTorch 或 C# 模拟器，即可基于 [`packages/hshelm-strategy-template`](packages/hshelm-strategy-template) 编写独立 Python 策略或远程 HTTP 策略，通过「定时与系统 → 开放 SDK · 外部策略插件」以本地目录 / `.zip` / 远程 HTTP 挂载，在独立子进程中隔离运行并直接复用全部日志感知、超窄浮窗、拟人点击与崩溃守护能力。
 - **双端自适应浮窗（全自动挂机 / 只读 AI 提示）与累计战绩**：支持全自动 **「开始挂机」** 与纯只读 **「开启 AI 提示」**，累计胜率与场数本地持久化；HearthPilot 模式下浮窗停靠左上角安全区（支持 macOS 全屏关后再开不丢失），Windows 盒子模式下自动停靠右上角避免遮挡盒子面板。
@@ -62,7 +63,7 @@
 | :--- | :--- | :--- |
 | **macOS · Apple Silicon（M1 / M2 / M3 / M4，`arm64`）** | **✅ 已完整支持（实机验证）** | **主要正式支持平台**（建议 macOS 14+，完整包内置 Python 3.12 / PyTorch MPS / `.NET 10` 运行时与默认模型）。原生提供 Quartz `CGWindowList` / `CGEvent` 拖拽输入、`16:9` 与 `16:10` 全屏黑边自适配坐标映射、Apple `Vision.framework` 视觉识别及战网断线/热更自愈。 |
 | **macOS · Intel（`x86_64`）** | **⚠️ 未针对性适配与实测** | 缺少 Apple Silicon `MPS` 加速且未提供 `x64` 预构建安装包，建议使用 **M 系列芯片 Mac** 运行。 |
-| **Windows 10 / 11（`x64`）** | **✅ 已完整支持（标准天梯实机验证）** | **正式支持平台**。安装版与便携版均内嵌 **`requireAdministrator`** 提权清单、独立 Python 3.12、CPU PyTorch、`.NET 10` 运行时、PaddleOCR 模型与 VC++ 运行库；作战中枢支持 **HearthPilot / 盒子 DOM（9222 直读）/ 盒子 OCR** 切换，NVIDIA 用户可在「模型训练」一键按需安装 CUDA 加速。 |
+| **Windows 10 / 11（`x64`）** | **✅ 已完整支持（标准天梯实机验证）** | **正式支持平台**。安装版与便携版均内置独立 Python 3.12（含 SQLite）、CPU PyTorch、`.NET 10` 运行时、PaddleOCR 模型与 VC++ 运行库；默认标准权限启动免弹窗，启动炉石盒子或控制管理员权限游戏时按需 UAC 提权；作战中枢支持 **HearthPilot / 盒子 DOM（9222 直读）/ 盒子 OCR** 切换，NVIDIA 用户可在「模型训练」一键按需安装对应驱动的 CUDA 加速（支持 GTX 16/RTX 20–50 系列）。 |
 
 ---
 
@@ -73,7 +74,7 @@
 前往 [稳定版（Latest Release）](https://github.com/xingbofeng/HearthStoneHelm/releases/latest) 或 [全部版本 / 预览版（Releases）](https://github.com/xingbofeng/HearthStoneHelm/releases) 下载对应平台安装包：
 
 - **macOS Apple Silicon**：下载 `HearthStoneHelm-*-arm64.dmg`（或 `*-arm64-mac.zip`），拖入 `/Applications` 双击运行。首次启动若缺少权限，按提示在「系统设置 → 隐私与安全性」为 HearthStoneHelm 开启 **辅助功能** 与 **屏幕录制** 即可自动进入作战中枢（若仅用于本地模型训练，可点击 **「仅使用模型训练」** 跳过游戏操作授权）。
-- **Windows 10 / 11（`x64`）**：下载 `HearthStoneHelm-Setup-*-win-x64.exe`（安装版）或 `HearthStoneHelm-Portable-*-win-x64.exe`（便携版），双击并在 UAC 弹窗点击「是」以管理员身份启动，直接进入作战中枢：
+- **Windows 10 / 11（`x64`）**：下载 `HearthStoneHelm-Setup-*-win-x64.exe`（安装版）或 `HearthStoneHelm-Portable-*-win-x64.exe`（便携版），双击即可以标准权限直接启动进入作战中枢（启动炉石盒子或控制管理员权限游戏客户端时将自动按需弹出 UAC 授权）：
   - **HearthPilot 本地模型**：直接读取 `Power.log` 本地推理，无需安装炉石盒子（默认 CPU，NVIDIA 显卡可在「模型训练 → 安装 CUDA 加速」按需启用 GPU 加速）。
   - **盒子 DOM（端口 `9222`） / 盒子 OCR**：使用盒子模式需另行安装网易炉石传说盒子；支持一键「启动盒子 / 校验区域 / 校准推荐区域 / 对齐 1920×1080」及盒子掉线自动重拉守护。
 
@@ -127,11 +128,24 @@
    - 选择 **「本地目录 / .zip」** 挂载含 `hshelm.toml` 的文件夹或压缩包（以独立 UTF-8 JSON-Lines 子进程隔离运行，支持一键热重载），或在 **「远程 HTTP」** 中填入自定义推理服务地址；
    - 挂载并启用后，主页 **「作战中枢 → 决策模式」** 会自动出现 **`外部策略 (SDK)`** 选项，可像内置模型一样一键挂机或只读浮窗提示（外部插件超时或异常时自动触发内置防烧绳兜底，不会卡死对局）。
 
-### 6. 桌面引擎运行与退出机制
+### 6. 桌面引擎通信与退出机制
 
-- **彻底无端口通信**：Electron 启动内置 Python `desktop/engine/rpc_server.py`，通过标准输入输出（stdio NDJSON）直接通信，**不占用任何本地 TCP 端口**（彻底消除 `:8765` 冲突与防火墙/杀软拦截本地端口导致的白屏）。
+- **纯 IPC 通信**：Electron 通过标准输入输出（stdio IPC）直连内置 Python 引擎 `desktop/engine/rpc_server.py`，不占用任何本地网络端口，也不受系统代理或防火墙干扰。
 - **防白屏与渲染崩溃自愈**：`desktop/render-guard.cjs` 自动监听页面加载失败与 GPU 渲染进程崩溃，连续异常时自动展示可点击诊断页并支持一键切换软件渲染重启。
-- **智能关窗防误触**：**挂机运行中**点关闭按钮仅隐藏至 Dock / 后台，防止误断排位；**待机空闲时**关闭窗口或按 `Cmd + Q` / `Alt + F4` 完整停机，后端监测父进程退出后自动清理子进程。
+- **内置 SQLite 并发配置持久化**：所有界面设置、策略选择、窗口与风控参数统一由随包内置的 Python `sqlite3` 事务存储管理，彻底避免多处并发写入丢失配置，且在应用升级时自动保留。
+- **智能关窗防误触**：**挂机运行中**点关闭按钮仅隐藏至 Dock / 托盘，防止误断排位；**待机空闲时**关闭窗口或按 `Cmd + Q` / `Alt + F4` 完整停机，后端监测父进程退出后自动清理子进程。
+
+---
+
+## 问题反馈与日志提交（重要）
+
+> [!IMPORTANT]
+> **遇到任何异常、报错、界面识别问题或对局卡顿，请优先前往 [GitHub Issues](https://github.com/xingbofeng/HearthStoneHelm/issues/new/choose) 使用内置模板提交反馈！**
+>
+> 为了能够快速复现并一次性定位问题，提交 Issue 时请务必附上以下三项信息：
+> 1. **清晰的问题描述与复现步骤**：说明操作系统（macOS / Windows）、安装包版本、使用的模式（HearthPilot / 盒子 DOM / 盒子 OCR / 外部 SDK）、以及出错前的具体操作。
+> 2. **完整现场截图**：包含炉石星舵界面截图、报错提示弹窗、以及当时《炉石传说》或炉石盒子窗口画面。
+> 3. **诊断日志压缩包**：在应用内点击 **「定时与系统 → 导出诊断日志 (.zip)」**（或在 Windows 右下角托盘右键 **「打开日志目录」** 打包 `logs/` 下的最新日志），直接拖入 Issue 附件区上传。
 
 ---
 
@@ -172,7 +186,7 @@ HearthStoneHelm/
 │   ├── bundled-runtime.cjs            #   随包 Python / .NET 10 / 模拟器运行时路径探测与隔离
 │   ├── render-guard.cjs               #   渲染进程崩溃与 GPU 白屏自动诊断 / 软件渲染兜底
 │   ├── match-overlay.cjs              #   双端自适应鼠标穿透浮窗（macOS 全屏重显修复 / Windows 右上角停靠）
-│   ├── afterPack.cjs                  #   双端打包钩子（macOS 固定证书深层签名 / Windows UAC 清单注入）
+│   ├── afterPack.cjs                  #   双端打包钩子（macOS 固定证书深层签名 / Windows 随包运行时与清单校验）
 │   ├── engine/                        #   无端口 Python 桌面后端（拆分为 9 个高内聚模块）
 │   │   ├── rpc_server.py              #     stdio NDJSON 请求分发与优先级停机通道
 │   │   ├── automation.py              #     挂机 / 只读 AI 提示会话编排与盒子守护
@@ -198,7 +212,7 @@ HearthStoneHelm/
 │
 ├── scripts/                           # ★ 构建、打包、模型导出与双上游同步工具集
 │   ├── build_runtime.py               #   双端随包 Python / .NET / OCR / VC++ 运行时构建脚本
-│   ├── cuda_runtime.py                #   Windows 按需 CUDA 13.2 PyTorch 隔离安装与显卡验证
+│   ├── cuda_runtime.py                #   Windows 按需智能 CUDA（cu132/cu128/cu124）隔离安装与真机 GPU 预检
 │   ├── smoke_runtime.py               #   发行包离线自检（Python/PyTorch/模型/模拟器握手校验）
 │   ├── export_portable_model.py       #   魔改 Python 网络一键导出零源码便携 .pt2 模型包
 │   ├── export_sdk_repos.py            #   独立开源协议包导出工具
@@ -265,7 +279,7 @@ make run-mac
 | **本地 macOS** | `make build-mac-local` / `make install-mac` / `make run-mac` | 自动使用本机 `Apple Development` 固定证书深层签名打包（不掉 macOS 辅助功能/录屏权限）并安装启动 |
 | **本地 macOS** | `make dmg-mac-local` / `make reset-mac-tcc` | 生成带随包运行时的本地 DMG/ZIP，或一键重置 macOS 权限以测试新用户引导 |
 | **远端 CI macOS** | `make release-mac` / `make ci-mac` | 远端 CI 正式/预发布构建入口，默认禁止 ad-hoc（需传入 `RELEASE_CODE_SIGN_IDENTITY` 或显式 `ALLOW_ADHOC_RELEASE=1`） |
-| **本地 Windows** | `make pack-win-local` / `make build-win-local` / `make run-win` | 本地打包 Windows 解压版 / Setup & Portable 安装包并校验 `requireAdministrator` 清单 |
+| **本地 Windows** | `make pack-win-local` / `make build-win-local` / `make run-win` | 本地打包 Windows 解压版 / Setup & Portable 安装包并校验 `asInvoker`（按需提权）清单 |
 | **远端 CI Windows** | `make release-win` / `make ci-win` | 跑全套单测、打包 Windows Setup/Portable `.exe` 并生成 `SHA256SUMS.txt` |
 | **双上游同步** | `make upstream-check` / `make sync-pilot` / `make sync-arriver-dry` / `make sync-arriver` | 检查并同步 `HearthPilot` 子模块与 Gitee `hslegend-arriver` 三方合并 |
 | **清理** | `make clean` | 清理 `frontend/dist`、`desktop/web-dist`、`desktop/release` 与 `dist/` |

@@ -1511,11 +1511,25 @@ def ChoosingHeroAction():
             return FSM_CHOOSING_HERO
 
     # 选卡组：**不在自动化里自动点**（用户 2026-10-23 口径）。
-    # 旧行为是每局按 ui_config.json 的 battle_entry.deck_index 点第 N 格，
-    # 会覆盖玩家手选的卡组；现在只保留遥控显式命令：
-    #   * hsctl deck-click N       —— 自动化未运行时立即点第 N 格；
-    #   * hsctl enter-battle --deck N —— 进入对战时顺带选第 N 格。
-    # 需要换卡组时先停自动化再执行上述命令，不要在这里恢复自动点击。
+    # Issue #14: 若当前停在选择套牌界面但未选中任何卡组（「开始」按钮为灰色不可用），
+    # 绝不能盲点并切入 Match Opponent，而是明确提示用户点选卡组后继续等待。
+    try:
+        from hshelm_operator.actuator import battle_entry as _be
+
+        _chk_frame, _ = _be.capture_client_frame()
+        if _chk_frame is not None:
+            _ui = _be.identify(_chk_frame)
+            _start_info = (_ui or {}).get("start") or {}
+            if (_ui or {}).get("state") == "deck_select" and not _start_info.get("visible"):
+                warn_print(
+                    f"⚠️ 当前停在选择套牌界面但尚未选中套牌（「开始」按钮不可用，"
+                    f"score={_start_info.get('score', -1)}），请在炉石中先选择一套卡组，脚本将继续等待…"
+                )
+                time.sleep(2.0)
+                return FSM_CHOOSING_HERO
+    except Exception:
+        pass
+
     click.run_hearthstone_action(click.match_opponent)
     _start_milestone("已点「开始匹配」")
     time.sleep(1)
@@ -1534,9 +1548,11 @@ def _start_button_visible_on_deck_select() -> bool:
             ui = battle_entry.identify(frame)
             start_info = (ui or {}).get("start") or {}
             if start_info.get("visible"):
-                roi = frame[865:935, 1325:1475]
-                if roi.size > 0 and float(roi.mean()) >= 68.0:
-                    return True
+                ref = battle_entry.to_reference(frame)
+                if ref is not None:
+                    roi = ref[865:935, 1325:1475]
+                    if roi.size > 0 and float(roi.mean()) >= 68.0:
+                        return True
     except Exception:
         pass
     return False

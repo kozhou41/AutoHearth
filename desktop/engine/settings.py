@@ -566,6 +566,20 @@ def api_save_hearthpilot(body: Optional[dict[str, Any]] = None) -> dict[str, Any
                 if not inside_new_root:
                     allowed["checkpoint"] = ""
 
+    if str(allowed.get("device") or "").strip().lower() == "cuda":
+        # Issue #15: Pre-flight real GPU matmul check before allowing forced CUDA reload.
+        try:
+            scripts_dir = str(state.REPO_ROOT / "scripts")
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            import cuda_runtime
+
+            cuda_ok, cuda_msg = cuda_runtime.preflight_check_cuda()
+            if not cuda_ok:
+                return {"ok": False, "error": cuda_msg}
+        except Exception as exc:
+            return {"ok": False, "error": f"CUDA 环境预检异常：{exc}"}
+
     saved = cfg_mod.save_hearthpilot_settings(allowed)
     if pilot_root_changed:
         evict_pilot_module_cache(saved.get("pilot_root") or None)
@@ -887,7 +901,13 @@ def api_launch_box(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         state.log("SYS", msg)
         return {"ok": True, "action": result.get("action"), "message": msg, "box_status": box_status}
     state.log("WARN", msg or "启动炉石盒子失败")
-    return {"ok": False, "action": result.get("action"), "error": msg or "启动炉石盒子失败", "box_status": box_status}
+    return {
+        "ok": False,
+        "action": result.get("action"),
+        "need_elevation": bool(result.get("need_elevation")),
+        "error": msg or "启动炉石盒子失败",
+        "box_status": box_status,
+    }
 
 
 def api_align_hs_window(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:

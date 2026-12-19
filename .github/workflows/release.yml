@@ -264,7 +264,7 @@ jobs:
             make release-win
           else
             pnpm --dir desktop run dist:win
-            uv run --no-sync python -c "import glob, sys, os; files = [p for p in ['desktop/release/win-unpacked/HearthStoneHelm.exe', *glob.glob('desktop/release/HearthStoneHelm-Portable-*-win-x64.exe')] if os.path.isfile(p)]; assert files, 'No Windows binaries found'; missing = [p for p in files if b'requireAdministrator' not in open(p, 'rb').read()]; [print(f'  OK requireAdministrator: {p}') for p in files if p not in missing]; sys.exit(f'Missing requireAdministrator in {missing}') if missing else None"
+            uv run --no-sync python -c "import glob, sys, os; files = [p for p in ['desktop/release/win-unpacked/HearthStoneHelm.exe', *glob.glob('desktop/release/HearthStoneHelm-Portable-*-win-x64.exe')] if os.path.isfile(p)]; assert files, 'No Windows binaries found'; bad = [p for p in files if b'requireAdministrator' in open(p, 'rb').read()]; [print(f'  OK asInvoker (on-demand UAC): {p}') for p in files if p not in bad]; sys.exit(f'Unexpected requireAdministrator in {bad}') if bad else None"
             mkdir -p dist/win
             cp -f desktop/release/HearthStoneHelm-Setup-*-win-x64.exe dist/win/
             cp -f desktop/release/HearthStoneHelm-Portable-*-win-x64.exe dist/win/

@@ -644,8 +644,9 @@ def test_recommendation_flow_postconditions_for_old_god_discover_target_assemble
 # ------------------------------------------------------------------ 4. Live Apple Silicon MPS Replay
 def test_real_mps_offline_power_log_replay():
     ckpt = DEFAULT_PILOT_ROOT / "checkpoints" / "hearthpilot-r12a-eotv3-mild-18k.pt"
-    if os.environ.get("CI") and not ckpt.exists():
-        pytest.skip("Skipping live MPS replay on CI without downloaded .pt checkpoint")
+    worker_dll = DEFAULT_PILOT_ROOT / "exp" / "bin" / "Release" / "net10.0" / "Experiment.dll"
+    if os.environ.get("CI") and (not ckpt.exists() or not worker_dll.exists()):
+        pytest.skip("Skipping live replay on CI without downloaded .pt checkpoint and built Experiment.dll")
     import replay_pilot
 
     fixture = REPO_ROOT / "tests" / "fixtures" / "standard_cthun_druid_match.power.log"

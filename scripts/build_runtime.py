@@ -100,6 +100,13 @@ def bundle_vc_runtime(dest: Path) -> None:
     raise RuntimeError("Missing x64 VC++ CRT. Point VCToolsRedistDir at the VS 2026 Redist/MSVC/<version> directory.")
 
 
+def _win_long_path(p: Path) -> str:
+    s = str(p.resolve())
+    if WINDOWS and not s.startswith("\\\\?\\"):
+        return "\\\\?\\" + s
+    return s
+
+
 def bundle_python(dest: Path) -> None:
     cache = TOOLS / "managed-python"
     env = dict(os.environ, UV_PYTHON_INSTALL_DIR=str(cache))
@@ -110,7 +117,12 @@ def bundle_python(dest: Path) -> None:
     home = python.parent if WINDOWS else python.parent.parent
     if not home.is_relative_to(cache.resolve()):
         raise RuntimeError(f"Expected an isolated uv-managed Python under {cache}, got {home}")
-    shutil.copytree(home, dest, symlinks=not WINDOWS, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    shutil.copytree(
+        _win_long_path(home),
+        _win_long_path(dest),
+        symlinks=not WINDOWS,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
     site = dest / ("Lib" if WINDOWS else "lib/python3.12") / "site-packages"
     if WINDOWS:
         bundle_vc_runtime(dest)

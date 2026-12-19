@@ -68,8 +68,8 @@ help:
 	@echo "  Windows 端（本地或 CI Windows Runner）:"
 	@echo "    make pack-win-local     快速打包本地未签名 Windows 解压版（win-unpacked）并核验 UAC 清单"
 	@echo "    make build-win-local    打包本地 Windows NSIS 安装包 + Portable 便携版（免符号链接权限）"
-	@echo "    make run-win            打包本地 win-unpacked 并以管理员权限启动 HearthStoneHelm.exe"
-	@echo "    make verify-win-manifest 校验 Windows EXE 是否已内嵌 requireAdministrator 提权清单"
+	@echo "    make run-win            打包本地 win-unpacked 并启动 HearthStoneHelm.exe（标准权限按需提权）"
+	@echo "    make verify-win-manifest 校验 Windows EXE 清单为 asInvoker（按需提权）"
 	@echo "    make release-win        打包 Windows 发布产物并汇总到 dist/win/（含 SHA256SUMS.txt）"
 	@echo "    make ci-win             CI 流水线入口：跑全部单测并打包 Windows 发布产物"
 	@echo ""
@@ -212,8 +212,8 @@ run-win: pack-win-local
 	@powershell.exe -NoProfile -Command "Start-Process explorer.exe -ArgumentList ('\"' + (Resolve-Path '$(DESKTOP_DIR)/release/win-unpacked/$(APP_NAME).exe').Path + '\"')"
 
 verify-win-manifest:
-	@echo "🔐 Verifying embedded requireAdministrator manifest in Windows binaries..."
-	@uv run --no-sync python -c "import glob, sys; files = [p for p in ['$(DESKTOP_DIR)/release/win-unpacked/$(APP_NAME).exe', *glob.glob('$(DESKTOP_DIR)/release/$(APP_NAME)-Portable-*-win-x64.exe')] if __import__('os').path.isfile(p)]; assert files, 'No Windows binaries found to verify'; missing = [p for p in files if b'requireAdministrator' not in open(p, 'rb').read()]; [print(f'  OK requireAdministrator: {p}') for p in files if p not in missing]; sys.exit(f'Missing requireAdministrator manifest in: {missing}') if missing else None"
+	@echo "🔐 Verifying embedded asInvoker (on-demand UAC) manifest in Windows binaries..."
+	@uv run --no-sync python -c "import glob, sys; files = [p for p in ['$(DESKTOP_DIR)/release/win-unpacked/$(APP_NAME).exe', *glob.glob('$(DESKTOP_DIR)/release/$(APP_NAME)-Portable-*-win-x64.exe')] if __import__('os').path.isfile(p)]; assert files, 'No Windows binaries found to verify'; bad = [p for p in files if b'requireAdministrator' in open(p, 'rb').read()]; [print(f'  OK asInvoker (on-demand UAC): {p}') for p in files if p not in bad]; sys.exit(f'Unexpected requireAdministrator manifest in: {bad}') if bad else None"
 
 release-win:
 	@echo "📦 [Release Windows] Building NSIS installer & Portable EXE..."

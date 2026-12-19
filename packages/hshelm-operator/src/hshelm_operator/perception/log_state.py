@@ -23,6 +23,59 @@ def check_name():
 _UNKNOWN_PLAYER_MARKERS = ("UNKNOWN",)
 
 
+_PLACEHOLDER_NAMES = frozenset({"", "YOURNAME#1234", "ChangeThis#54321"})
+
+
+def _is_valid_configured_name(name: str) -> bool:
+    return bool(name and name.strip() and name.strip() not in _PLACEHOLDER_NAMES)
+
+
+def _resolve_player_entity_id(state, entity_string: str) -> tuple[str, bool]:
+    """Resolve a player name from `TAG_CHANGE Entity=<player>` to `(entity_id, is_mine)`.
+
+    Crucially, never rely solely on `MY_NAME in entity_string` when `MY_NAME` is blank or
+    stale (e.g. first launch / switched Battle.net account): use `state.my_player_id` +
+    `state.player_names` first so `is_my_turn` remains 100% accurate even without manual ID setup.
+    """
+    text = str(entity_string or "").strip()
+    my_pid = str(getattr(state, "my_player_id", "0") or "0")
+    oppo_pid = str(getattr(state, "oppo_player_id", "0") or "0")
+    pnames = getattr(state, "player_names", {}) or {}
+    my_logged = str(pnames.get(my_pid) or "").strip() if my_pid != "0" else ""
+    oppo_logged = str(pnames.get(oppo_pid) or "").strip() if oppo_pid != "0" else ""
+
+    # 1. Exact match against known PlayerID->PlayerName mapping from DebugPrintGame
+    if my_logged and oppo_logged and my_logged != oppo_logged:
+        if text == my_logged:
+            return state.my_entity_id, True
+        if text == oppo_logged:
+            return state.oppo_entity_id, False
+
+    # 2. Explicit configured MY_NAME (ignoring empty string and placeholder defaults!)
+    if _is_valid_configured_name(MY_NAME) and MY_NAME.strip().lower() in text.lower():
+        return state.my_entity_id, True
+
+    # 3. Single-sided known player_name match when only one side is mapped
+    if my_logged and text == my_logged and "UNKNOWN" not in my_logged.upper():
+        return state.my_entity_id, True
+    if oppo_logged and text == oppo_logged and "UNKNOWN" not in oppo_logged.upper():
+        return state.oppo_entity_id, False
+
+    # 4. UNKNOWN HUMAN PLAYER disambiguation
+    if "UNKNOWN" in text.upper():
+        if my_logged and "UNKNOWN" in my_logged.upper() and (not oppo_logged or "UNKNOWN" not in oppo_logged.upper()):
+            return state.my_entity_id, True
+        return state.oppo_entity_id, False
+
+    # 5. Learned in-game my_name fallback (for real BattleTag when opponent is UNKNOWN)
+    if state.my_name and text == state.my_name:
+        return state.my_entity_id, True
+    if my_pid != "0" and oppo_logged and "UNKNOWN" in oppo_logged.upper() and "#" in text:
+        return state.my_entity_id, True
+
+    return state.oppo_entity_id, False
+
+
 def _looks_like_player_name(entity_string):
     """``TAG_CHANGE Entity=<非数字>`` 是不是玩家名。
 
@@ -760,13 +813,11 @@ def update_state(state, line_info_container):
                 # 战棋等模式的随从/英雄名（没有实体 id）：这一行无从落地，
                 # 直接跳过。不能当玩家处理，否则 tag 会写到玩家实体上。
                 return False
-            # 关于为什么用 "in" 而非 "==", 因为我总是懒得输入后面的数字
-            if MY_NAME in entity_string:
-                entity_id = state.my_entity_id
+            entity_id, is_mine = _resolve_player_entity_id(state, entity_string)
+            if is_mine:
                 if entity_string != state.my_name:
                     state.my_name = entity_string
             else:
-                entity_id = state.oppo_entity_id
                 if entity_string != state.oppo_name:
                     state.oppo_name = entity_string
 
@@ -837,7 +888,7 @@ def update_state(state, line_info_container):
         # 下面这种情况明显是发生了错误. 一般会出现在在对战过程中关闭炉石
         # 再重新启动炉石. 此时在构建过程中看到的第一个确切的卡可能是对手
         # 场上的怪而非我自己的手牌, 进而误判 my_player_id
-        if MY_NAME and MY_NAME in player_name:
+        if _is_valid_configured_name(MY_NAME) and MY_NAME.strip().lower() in player_name.lower():
             # 日志明确给出“我”的名字：直接确立己方 PlayerID，
             # 不再依赖“第一张卡”的 CONTROLLER 推断（那会因先读到对手怪而反）。
             try:
@@ -849,8 +900,33 @@ def update_state(state, line_info_container):
                            or state.oppo_player_id != oppo_pid):
                 state.my_player_id = my_pid
                 state.oppo_player_id = oppo_pid
+            if player_name.strip() and "UNKNOWN" not in player_name.upper():
+                state.my_name = player_name.strip()
+        elif state.my_player_id == "0" and len(state.player_names) == 2:
+            # 未填用户 ID 或刚换号时：若双方恰好一个是 UNKNOWN HUMAN PLAYER、另一个是真实战网昵称，
+            # 则真实战网昵称几乎必然是本地玩家（炉石客户端在开局阶段只先知晓己方 BattleTag）。
+            real_pids = [
+                pid for pid, pname in state.player_names.items()
+                if "#" in pname and "UNKNOWN" not in pname.upper()
+            ]
+            unknown_pids = [
+                pid for pid, pname in state.player_names.items()
+                if "UNKNOWN" in pname.upper()
+            ]
+            if len(real_pids) == 1 and len(unknown_pids) == 1:
+                try:
+                    my_pid = str(real_pids[0])
+                    oppo_pid = str(3 - int(my_pid))
+                    state.my_player_id = my_pid
+                    state.oppo_player_id = oppo_pid
+                    state.my_name = state.player_names[my_pid]
+                except (TypeError, ValueError):
+                    pass
+        elif state.my_player_id != "0" and str(player_id) == state.my_player_id:
+            if player_name.strip() and "UNKNOWN" not in player_name.upper():
+                state.my_name = player_name.strip()
         elif state.my_player_id != "0" and \
-                player_id == state.oppo_player_id and MY_NAME in player_name:
+                player_id == state.oppo_player_id and _is_valid_configured_name(MY_NAME) and MY_NAME.strip().lower() in player_name.lower():
             global _MY_PLAYER_SWAP_WARNED
             # 兜底：名字没能用于确立（如名字不含我），但发现“对手位是我名字”时交换。
             if not _MY_PLAYER_SWAP_WARNED:

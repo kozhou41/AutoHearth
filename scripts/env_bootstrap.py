@@ -965,7 +965,9 @@ def install_windows_cuda_torch(
 
     if os.getenv("HSHELM_RUNTIME"):
         from cuda_runtime import install
-        return install(project_root, _stream_command, emit)
+        return install(project_root, _stream_command, emit, mirror=mirror_cfg.get("key", "tuna"))
+
+    from cuda_runtime import _run_cuda_smoke, probe_nvidia_gpu_details, select_cuda_plan
 
     venv_py = find_venv_python(project_root)
     if venv_py is None or not venv_py.is_file():
@@ -974,23 +976,27 @@ def install_windows_cuda_torch(
     uv_exe = uv_bin or _install_uv_if_missing(project_root=project_root, mirror_cfg=mirror_cfg, env=env, emit=emit)
     _, pilot_ok, _, _, torch_meta = _check_venv_packages(project_root, venv_py, env)
     if pilot_ok and torch_meta.get("cuda_version") and torch_meta.get("cuda_available"):
-        emit(
-            f"[CUDA] 已检测到 {gpu_info['gpu_name']} 且 PyTorch CUDA {torch_meta['cuda_version']} 已就绪，无需重复安装。"
-        )
-        return True
+        smoke_ok = True
+        if venv_py.stat().st_size > 0:
+            smoke_ok, _ = _run_cuda_smoke(None, python_exe=str(venv_py))
+        if smoke_ok:
+            emit(
+                f"[CUDA] 已检测到 {gpu_info['gpu_name']} 且 PyTorch CUDA {torch_meta['cuda_version']} 真实 GPU 推理已就绪，无需重复安装。"
+            )
+            return True
 
-    driver_note = f"，驱动 {gpu_info['driver_version']}" if gpu_info.get("driver_version") else ""
-    emit(f"[CUDA] 检测到 NVIDIA 显卡（{gpu_info['gpu_name']}{driver_note}），准备安装 CUDA 12.4 版 PyTorch…")
-
-    cuda_indexes = (
-        [PYTORCH_CUDA_INDEX_MIRROR, PYTORCH_CUDA_INDEX_OFFICIAL]
-        if mirror_cfg["key"] != "official"
-        else [PYTORCH_CUDA_INDEX_OFFICIAL]
-    )
+    selected_gpu = dict(gpu_info)
+    if not selected_gpu.get("driver_version"):
+        detailed_gpu = probe_nvidia_gpu_details()
+        if detailed_gpu.get("available"):
+            selected_gpu = detailed_gpu
+    plan = select_cuda_plan(selected_gpu, mirror=mirror_cfg.get("key", "tuna"))
+    driver_note = f"，驱动 {plan['driver_version']}" if plan.get("driver_version") else ""
+    emit(f"[CUDA] 检测到 NVIDIA 显卡（{plan['gpu_name']}{driver_note}），自动选择 {plan['tag'].upper()} 版 PyTorch…")
 
     last_rc = 1
-    for idx_url in cuda_indexes:
-        emit(f"[CUDA] 正在从 {idx_url} 拉取并安装 CUDA 版 PyTorch (torch>=2.3)…")
+    for idx_url in plan["indexes"]:
+        emit(f"[CUDA] 正在从 {idx_url} 拉取并安装 {plan['tag'].upper()} 版 PyTorch (torch>=2.3)…")
         last_rc = _stream_command(
             [
                 uv_exe,
@@ -1013,13 +1019,21 @@ def install_windows_cuda_torch(
         emit(f"[CUDA] 当前源安装失败（退出码 {last_rc}），准备切换下一源重试…")
 
     if last_rc != 0:
-        raise RuntimeError(f"安装 CUDA 版 PyTorch 失败（退出码 {last_rc}）。")
+        raise RuntimeError(f"安装 {plan['tag'].upper()} 版 PyTorch 失败（退出码 {last_rc}）。")
 
-    _, _, _, _, after_meta = _check_venv_packages(project_root, venv_py, env)
-    if not after_meta.get("cuda_version") or not after_meta.get("cuda_available"):
-        raise RuntimeError("CUDA 版 PyTorch 安装完成但 torch.cuda.is_available() 仍为 False，请检查显卡驱动版本。")
+    _, pilot_ok_after, _, pilot_detail_after, torch_meta_after = _check_venv_packages(project_root, venv_py, env)
+    if not (pilot_ok_after and torch_meta_after.get("cuda_available")):
+        raise RuntimeError(f"CUDA 版 PyTorch 安装完成但未能启用 CUDA：{pilot_detail_after}")
 
-    emit(f"[CUDA] CUDA {after_meta['cuda_version']} 版 PyTorch 安装并验证成功！")
+    smoke_detail = f"CUDA {torch_meta_after.get('cuda_version') or plan['tag']}"
+    if venv_py.stat().st_size > 0:
+        smoke_ok, smoke_detail = _run_cuda_smoke(None, python_exe=str(venv_py))
+        if not smoke_ok:
+            raise RuntimeError(
+                f"CUDA ({plan['tag'].upper()}) 版 PyTorch 安装完成但真实 GPU 矩阵推理校验未通过：{smoke_detail}，请检查显卡驱动版本。"
+            )
+
+    emit(f"[CUDA] {plan['tag'].upper()} 版 PyTorch 安装与 GPU 实机推理验证成功！（{smoke_detail}）")
     return True
 
 

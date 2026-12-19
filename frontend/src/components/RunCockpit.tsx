@@ -281,7 +281,19 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
     try {
       const res = await api.launchBox(mode, true);
       if (!res.ok) {
-        message.error(res.error || '启动炉石盒子失败');
+        if (res.need_elevation && window.hsDesktop?.relaunchAsAdmin) {
+          Modal.confirm({
+            title: '需要管理员权限启动炉石盒子',
+            content:
+              res.error ||
+              '网易炉石盒子（HSAng.exe）需要管理员权限启动或重启。是否现在以管理员身份重启炉石星舵？',
+            okText: '以管理员重启',
+            cancelText: '暂不提权',
+            onOk: () => handleRelaunchAsAdmin(),
+          });
+        } else {
+          message.error(res.error || '启动炉石盒子失败');
+        }
       } else {
         message.success(res.message || '炉石盒子已就绪');
       }
@@ -363,7 +375,19 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
     try {
       const res = await api.start(startStrategy);
       if (!res.ok) {
-        message.error(res.error || '启动挂机失败');
+        if (res.need_elevation && window.hsDesktop?.relaunchAsAdmin) {
+          Modal.confirm({
+            title: '需要按需申请管理员权限',
+            content:
+              res.error ||
+              '检测到《炉石传说》正以管理员身份运行，需要以管理员权限重启炉石星舵后才能执行键鼠控制。是否立即提权重启？',
+            okText: '以管理员重启',
+            cancelText: '取消',
+            onOk: () => handleRelaunchAsAdmin(),
+          });
+        } else {
+          message.error(res.error || '启动挂机失败');
+        }
       } else {
         message.success(res.message || `已启动全自动挂机：${currentDeckCleanName}`);
         await onRefreshStatus();
@@ -772,16 +796,40 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
 
   return (
     <div>
-      {isWin && status && status.is_admin === false && (
+      {isWin && status && status.is_admin === false && (status.hs_elevated === true || boxSelected) && (
         <Alert
           type="warning"
           showIcon
           style={{ marginBottom: 14, borderRadius: 12 }}
-          message="当前未以管理员身份运行"
-          description="Windows 端鼠标自动点击、全局急停（Ctrl+Q）及启动炉石盒子均需要管理员权限。"
+          message={
+            status.hs_elevated === true
+              ? '检测到《炉石传说》正以管理员身份运行'
+              : '盒子模式建议按需提权以兼容炉石盒子管理员悬浮层'
+          }
+          description={
+            status.hs_elevated === true
+              ? '受 Windows UIPI 保护限制，标准权限无法向管理员权限游戏窗口发送鼠标点击，请按需提权后开始挂机。'
+              : '网易炉石盒子（HSAng.exe）以管理员权限运行，其悬浮层可能拦截标准权限的鼠标点击；点击右侧按钮按需以管理员身份重启即可稳定挂机。'
+          }
           action={
             <Button size="small" type="primary" onClick={() => void handleRelaunchAsAdmin()}>
               以管理员重启
+            </Button>
+          }
+        />
+      )}
+
+      {isWin && status && status.is_admin === false && status.hs_elevated !== true && !boxSelected && (
+        <Alert
+          type="info"
+          showIcon
+          closable
+          style={{ marginBottom: 14, borderRadius: 12 }}
+          message="当前以标准权限运行（启动免 UAC 弹窗）"
+          description="常规训练、评测、只读推荐及标准权限下的 HearthPilot 挂机均可直接使用；使用炉石盒子或控制管理员权限客户端时将按需提权。"
+          action={
+            <Button size="small" onClick={() => void handleRelaunchAsAdmin()}>
+              切换管理员权限
             </Button>
           }
         />

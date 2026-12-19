@@ -12,6 +12,7 @@ Design invariants:
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import signal
@@ -22,6 +23,21 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
+
+# CRITICAL (Windows high-DPI / 125%-200% scaling): enable Per-Monitor DPI Awareness v2
+# BEFORE any win32gui / cv2 / pynput / keyboard / mss imports initialize DPI virtualization,
+# otherwise GetClientRect/ClientToScreen return shrunk logical coords while capture/click use physical pixels!
+if sys.platform == "win32":
+    try:
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            try:
+                ctypes.windll.user32.SetProcessDPIAware()
+            except Exception:
+                pass
 
 # Ensure repo packages & desktop directory are importable even in standalone runtime-workspace
 _THIS_FILE = Path(__file__).resolve()

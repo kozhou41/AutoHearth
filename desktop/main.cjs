@@ -284,7 +284,7 @@ function migrateLegacyWorkspaceUserData(targetDir, seedPilotRel) {
   for (const legacyName of ['hslegend-arriver', 'arriver']) {
     const legacyDir = path.join(targetDir, legacyName);
     if (!fs.existsSync(legacyDir)) continue;
-    for (const userItem of ['ui_config.json', 'cumulative_stats.json', 'ui_log_last.txt', 'logs', 'log', 'plugins']) {
+    for (const userItem of ['ui_config.json', 'ui_config.db', 'ui_config.db-wal', 'ui_config.db-shm', 'ui_templates', 'cumulative_stats.json', 'ui_log_last.txt', 'logs', 'log', 'plugins']) {
       const oldPath = path.join(legacyDir, userItem);
       const newPath = path.join(targetDir, userItem);
       if (fs.existsSync(oldPath) && !fs.existsSync(newPath)) {
@@ -425,34 +425,38 @@ function ensureSeededRuntimeWorkspace(seedDir) {
       fs.rmSync(path.join(targetDir, seedPilotRel, 'exp', 'bin'), { recursive: true, force: true });
     }
 
-    const preserveNames = new Set([
+    const rootPreserveNames = new Set([
       '.venv',
       'logs',
       'log',
       'plugins',
       'ui_config.json',
+      'ui_config.db',
+      'ui_config.db-wal',
+      'ui_config.db-shm',
+      'ui_templates',
       'cumulative_stats.json',
       'ui_log_last.txt',
       'data',
-      'bin',
-      'obj',
     ]);
-    const copyTreePreservingUserData = (src, dst) => {
+    const recursiveSkipNames = new Set(['bin', 'obj']);
+    const copyTreePreservingUserData = (src, dst, depth = 0) => {
       const entries = fs.readdirSync(src, { withFileTypes: true });
       fs.mkdirSync(dst, { recursive: true });
       for (const entry of entries) {
-        if (preserveNames.has(entry.name)) continue;
+        if (recursiveSkipNames.has(entry.name)) continue;
+        if (depth === 0 && rootPreserveNames.has(entry.name)) continue;
         const srcPath = path.join(src, entry.name);
         const dstPath = path.join(dst, entry.name);
         if (entry.isDirectory()) {
-          copyTreePreservingUserData(srcPath, dstPath);
+          copyTreePreservingUserData(srcPath, dstPath, depth + 1);
         } else if (entry.isFile()) {
           if (entry.name.endsWith('.pt') && fs.existsSync(dstPath)) continue;
           fs.copyFileSync(srcPath, dstPath);
         }
       }
     };
-    copyTreePreservingUserData(seedDir, targetDir);
+    copyTreePreservingUserData(seedDir, targetDir, 0);
     fs.writeFileSync(
       markerPath,
       JSON.stringify(
@@ -1481,8 +1485,22 @@ ipcMain.handle('hs:open-logs-dir', async () => {
 
 ipcMain.handle('hs:relaunch-as-admin', async () => {
   if (!IS_WIN || isWindowsAdmin()) return { ok: true };
+  // Release single-instance lock BEFORE spawning the elevated instance so it doesn't
+  // see our lock and immediately quit before we finish stopping the backend.
+  try {
+    app.releaseSingleInstanceLock();
+  } catch {
+    // ignore
+  }
   const launched = relaunchElevatedWindows();
-  if (!launched) return { ok: false, error: '已取消管理员授权，或未能弹出系统 UAC 提权窗口。' };
+  if (!launched) {
+    try {
+      app.requestSingleInstanceLock();
+    } catch {
+      // ignore
+    }
+    return { ok: false, error: '已取消管理员授权，或未能弹出系统 UAC 提权窗口。' };
+  }
   isQuitting = true;
   await stopManagedBackend().catch(() => {});
   app.exit(0);
@@ -1596,6 +1614,30 @@ function createWindowsTray() {
           shell.openPath(fs.existsSync(logsDir) ? logsDir : root).catch(() => {});
         },
       },
+      ...(!isWindowsAdmin()
+        ? [
+            {
+              label: '🛡️ 以管理员身份重启',
+              click: () => {
+                try {
+                  app.releaseSingleInstanceLock();
+                } catch {
+                  // ignore
+                }
+                if (relaunchElevatedWindows()) {
+                  isQuitting = true;
+                  stopManagedBackend().catch(() => {}).finally(() => app.exit(0));
+                } else {
+                  try {
+                    app.requestSingleInstanceLock();
+                  } catch {
+                    // ignore
+                  }
+                }
+              },
+            },
+          ]
+        : []),
       { type: 'separator' },
       { label: '退出炉石星舵', click: () => { isQuitting = true; app.quit(); } },
     ]);
@@ -1612,11 +1654,22 @@ function createWindowsTray() {
   }
 }
 
-if (maybeElevateWindowsOnStartup()) {
-  process.exit(0);
+// On Windows, default startup uses standard user privilege (asInvoker).
+// Elevation is requested on-demand when launching Box / controlling an elevated game client
+// via `hs:relaunch-as-admin` or ShellExecuteW("runas").
+let gotLock = app.requestSingleInstanceLock();
+if (!gotLock && IS_WIN && process.argv.includes('--elevated-retry')) {
+  // Give the previous non-elevated instance a brief window to finish releasing its lock.
+  const deadline = Date.now() + 4000;
+  while (!gotLock && Date.now() < deadline) {
+    try {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+    } catch {
+      break;
+    }
+    gotLock = app.requestSingleInstanceLock();
+  }
 }
-
-const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {

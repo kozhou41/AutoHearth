@@ -467,6 +467,7 @@ def status_snapshot() -> dict[str, Any]:
         "uptime_seconds": max(0, int(time.time() - state.SERVER_STARTED_AT)),
         "version": version.version_info(),
         "is_admin": state.IS_ADMIN,
+        "hs_elevated": state.is_process_elevated("Hearthstone.exe") if sys.platform == "win32" else None,
         "running": running,
         "starting": starting,
         "prepared": prepared,
