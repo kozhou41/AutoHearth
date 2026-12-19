@@ -781,22 +781,45 @@ class HearthPilotPlanner:
                 os.environ["PATH"] = f"{dotnet_dir}{os.pathsep}{cur_path}"
 
         device = device_override or paths["device"]
-        backend_command = [
-            sys.executable,
-            "autostone_advisor_bridge.py",
-            "--ckpt",
-            "{model}",
-            "--worker",
-            str(worker),
-            "--decks",
-            "{decks}",
-            "--device",
-            str(device),
-            "--ev-rerank-top",
-            str(paths["ev_rerank_top"]),
-            "--ev-prior-lambda",
-            str(paths["ev_prior_lambda"]),
-        ]
+        from .portable_model import is_portable_model_path  # noqa: PLC0415
+
+        if is_portable_model_path(ckpt):
+            portable_bridge = str((Path(__file__).resolve().parent / "portable_advisor_bridge.py").resolve())
+            backend_command = [
+                sys.executable,
+                portable_bridge,
+                "--exp-dir",
+                str(paths["exp_dir"]),
+                "--ckpt",
+                "{model}",
+                "--worker",
+                str(worker),
+                "--decks",
+                "{decks}",
+                "--device",
+                str(device),
+                "--ev-rerank-top",
+                str(paths["ev_rerank_top"]),
+                "--ev-prior-lambda",
+                str(paths["ev_prior_lambda"]),
+            ]
+        else:
+            backend_command = [
+                sys.executable,
+                "autostone_advisor_bridge.py",
+                "--ckpt",
+                "{model}",
+                "--worker",
+                str(worker),
+                "--decks",
+                "{decks}",
+                "--device",
+                str(device),
+                "--ev-rerank-top",
+                str(paths["ev_rerank_top"]),
+                "--ev-prior-lambda",
+                str(paths["ev_prior_lambda"]),
+            ]
         # Older CUDA GPUs (pre-Ampere, e.g. GTX 16xx / RTX 20xx) lack native bf16;
         # pass `--no-bf16` (supported upstream) instead of patching HearthPilot.
         if str(device).strip().lower() in ("auto", "cuda"):

@@ -53,6 +53,12 @@ from .planner import (
     probe_hearthpilot_environment,
     resolve_hearthpilot_paths,
 )
+from .portable_model import (
+    PORTABLE_MANIFEST_FILENAME,
+    is_portable_model_path,
+    is_portable_zip_bytes,
+    validate_portable_model,
+)
 from .training_worker import (
     EVENT_PREFIX,
     OPTIMIZER_STATE_FILENAME,
@@ -869,9 +875,15 @@ class HearthPilotTrainingService:
             items: list[dict[str, Any]] = []
             for mid, rec in models_map.items():
                 ckpt_path = Path(str(rec["checkpoint_path"])).resolve()
+                is_portable = str(rec.get("source") or "") == "portable" or is_portable_model_path(ckpt_path)
                 try:
                     stat = ckpt_path.stat()
-                    size_bytes = stat.st_size
+                    if is_portable and ckpt_path.name == PORTABLE_MANIFEST_FILENAME:
+                        size_bytes = sum(
+                            f.stat().st_size for f in ckpt_path.parent.rglob("*") if f.is_file()
+                        )
+                    else:
+                        size_bytes = stat.st_size
                 except OSError:
                     continue
                 is_active = active_ckpt is not None and ckpt_path == active_ckpt
@@ -884,13 +896,16 @@ class HearthPilotTrainingService:
                 items.append({
                     "id": mid,
                     "display_name": str(rec.get("display_name") or ckpt_path.stem),
-                    "source": str(rec.get("source") or "trained"),
-                    "source_label": str(rec.get("source_label") or "本地训练"),
+                    "source": "portable" if is_portable else str(rec.get("source") or "trained"),
+                    "source_label": "便携推理模型" if is_portable else str(rec.get("source_label") or "本地训练"),
                     "recommended": bool(rec.get("recommended")),
                     "is_active_inference": is_active,
+                    "is_portable": is_portable,
+                    "trainable": not is_portable,
+                    "custom_layers": list(rec.get("custom_layers") or ()),
                     "checkpoint_path": str(ckpt_path),
-                    "location_display": self._display_path(ckpt_path),
-                    "filename": ckpt_path.name,
+                    "location_display": self._display_path(ckpt_path.parent if is_portable and ckpt_path.name == PORTABLE_MANIFEST_FILENAME else ckpt_path),
+                    "filename": ckpt_path.parent.name if is_portable and ckpt_path.name == PORTABLE_MANIFEST_FILENAME else ckpt_path.name,
                     "size_bytes": size_bytes,
                     "size_mb": round(size_bytes / (1024 * 1024), 1),
                     "created_at": float(rec.get("created_at") or stat.st_mtime),
@@ -1205,7 +1220,13 @@ class HearthPilotTrainingService:
                         )
                     ):
                         raise ValueError("模型文件不在本地模型库目录内。")
-                    targets = [checkpoint]
+                    if (
+                        checkpoint.name == PORTABLE_MANIFEST_FILENAME
+                        and checkpoint.parent.parent == self._imported_dir.resolve()
+                    ):
+                        targets = [checkpoint.parent]
+                    else:
+                        targets = [checkpoint]
 
                 active = Path(paths["checkpoint"]).resolve()
                 if any(active.is_relative_to(target) for target in targets):
@@ -1271,6 +1292,15 @@ class HearthPilotTrainingService:
         pt_path = Path(model["checkpoint_path"]).resolve()
         if not pt_path.is_file():
             raise ValueError("模型权重文件不存在。")
+        if model.get("is_portable") or pt_path.name == PORTABLE_MANIFEST_FILENAME:
+            base_dir = pt_path.parent
+            dl_name = f"{_safe_filename(model['display_name'])}-portable.zip"
+            zip_path = self._exports_dir / dl_name
+            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
+                for file_p in sorted(base_dir.rglob("*")):
+                    if file_p.is_file():
+                        zf.write(file_p, arcname=str(file_p.relative_to(base_dir)))
+            return zip_path, dl_name
         dl_name = (
             pt_path.name
             if model["source"] == "official"
@@ -1395,6 +1425,82 @@ class HearthPilotTrainingService:
                 "model": imported,
                 "models": self.list_models(),
                 "message": f"已导入模型权重「{display_name}」（未覆盖当前推理模型）。",
+            }
+
+        if lower_name.endswith(".zip") and is_portable_zip_bytes(raw_bytes):
+            import_id = f"portable-{uuid.uuid4().hex[:10]}"
+            dest_dir = self._imported_dir / import_id
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
+                    for member in zf.infolist():
+                        rel = Path(member.filename)
+                        if rel.is_absolute() or ".." in rel.parts:
+                            raise ValueError("便携模型压缩包包含非法路径，已拒绝导入。")
+                        target_p = (dest_dir / rel).resolve()
+                        if not target_p.is_relative_to(dest_dir.resolve()):
+                            raise ValueError("便携模型压缩包路径越界，已拒绝导入。")
+                        if member.is_dir():
+                            target_p.mkdir(parents=True, exist_ok=True)
+                        else:
+                            target_p.parent.mkdir(parents=True, exist_ok=True)
+                            with zf.open(member, "r") as src_f, target_p.open("wb") as dst_f:
+                                shutil.copyfileobj(src_f, dst_f)
+
+                manifest_path = dest_dir / PORTABLE_MANIFEST_FILENAME
+                if not manifest_path.is_file():
+                    found = [p for p in dest_dir.rglob(PORTABLE_MANIFEST_FILENAME) if p.is_file()]
+                    if not found:
+                        raise ValueError(f"压缩包内未找到 {PORTABLE_MANIFEST_FILENAME}。")
+                    manifest_path = found[0]
+
+                portable_info = validate_portable_model(manifest_path)
+            except Exception:
+                shutil.rmtree(dest_dir, ignore_errors=True)
+                raise
+
+            display_name = (
+                custom_name.strip()[:64]
+                or portable_info["display_name"][:64]
+                or Path(orig_name).stem[:64]
+                or f"便携模型 · {import_id[-6:]}"
+            )
+            model_id = f"import:{import_id}"
+            now = time.time()
+            with self._lock:
+                models_map = self._sync_discovered_models_locked()
+                models_map[model_id] = {
+                    "id": model_id,
+                    "display_name": display_name,
+                    "source": "portable",
+                    "source_label": "便携推理模型",
+                    "recommended": False,
+                    "checkpoint_path": str(manifest_path.resolve()),
+                    "created_at": now,
+                    "primary_deck_label": portable_info["deck_name"],
+                    "opponent_label": "",
+                    "rounds": 0,
+                    "total_games": 0,
+                    "run_dir": "",
+                    "eval_report": None,
+                    "arch_version": portable_info["arch_version"],
+                    "custom_layers": portable_info["custom_layers"],
+                }
+                self._write_index_raw(models_map)
+
+            imported = self.get_model(model_id)
+            layers_note = (
+                f"（含自定义层：{', '.join(portable_info['custom_layers'])}，免源码直接可用）"
+                if portable_info["custom_layers"]
+                else "（自包含推理包，免源码直接可用）"
+            )
+            self._emit_app_log("SYS", f"[模型管理] 已导入便携推理模型「{display_name}」{layers_note}")
+            return {
+                "ok": True,
+                "kind": "portable",
+                "model": imported,
+                "models": self.list_models(),
+                "message": f"已导入便携推理模型「{display_name}」{layers_note}。",
             }
 
         if lower_name.endswith(".zip"):
@@ -1914,6 +2020,10 @@ class HearthPilotTrainingService:
             start_model = next((m for m in models if m.get("recommended")), models[0] if models else None)
         if start_model is None:
             raise ValueError("未找到可用的起始模型权重。")
+        if start_model.get("is_portable") or is_portable_model_path(start_model.get("checkpoint_path")):
+            raise ValueError(
+                "所选模型为便携推理包（.zip），仅支持实战挂机与效果评测，不支持作为续训起点；如需续训请使用原版 .pt 权重或切换到其自定义引擎目录。"
+            )
 
         budget_minutes = max(2, min(2880, int(payload.get("budget_minutes") or 30)))
         manual = bool(payload.get("manual"))

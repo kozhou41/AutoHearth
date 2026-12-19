@@ -375,6 +375,8 @@ function ensureSeededRuntimeWorkspace(seedDir) {
         'packages/hshelm-operator/src/hshelm_operator/runtime/runners.py',
         'packages/hshelm-strategies/src/hshelm_strategies/hsbox/box_api/launcher.py',
         'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/planner.py',
+        'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/portable_model.py',
+        'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/portable_advisor_bridge.py',
         'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/training_service.py',
         'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/training_worker.py',
       ]

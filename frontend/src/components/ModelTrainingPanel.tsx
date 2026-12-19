@@ -145,6 +145,7 @@ function sourceTagColor(source: string): string {
   if (source === 'official') return 'processing';
   if (source === 'trained') return 'success';
   if (source === 'restored') return 'cyan';
+  if (source === 'portable') return 'magenta';
   if (source === 'imported') return 'purple';
   return 'default';
 }
@@ -3597,7 +3598,9 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
                                 (selectedManagedModel.planned_rounds || 0) > selectedManagedModel.rounds
                                 ? `已完成 ${selectedManagedModel.rounds} / ${selectedManagedModel.planned_rounds} 轮 · 累计 ${selectedManagedModel.total_games} 局`
                                 : `完成 ${selectedManagedModel.rounds} 轮 · 累计 ${selectedManagedModel.total_games} 局`
-                              : '预训练基座 / 单文件导入'}
+                              : selectedManagedModel.is_portable
+                                ? `便携推理包（免源码自包含${selectedManagedModel.custom_layers?.length ? ` · 含自定义层 ${selectedManagedModel.custom_layers.join(', ')}` : ''}）`
+                                : '预训练基座 / 单文件导入'}
                             {' · '}
                             体积 {selectedManagedModel.size_mb.toFixed(1)} MB ·{' '}
                             {dayjs.unix(selectedManagedModel.created_at).format('YYYY-MM-DD HH:mm')}
@@ -3730,18 +3733,26 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
                         </Tooltip>
                       )}
 
-                      <Button
-                        icon={<Play size={13} />}
-                        onClick={() => handleContinueTrainingFromModel(selectedManagedModel.id)}
-                      >
-                        作为起始权重继续训练
-                      </Button>
+                      {selectedManagedModel.is_portable ? (
+                        <Tooltip title="便携推理包（.zip）仅支持实战挂机与配对评测，不支持作为续训起点">
+                          <Button icon={<Play size={13} />} disabled>
+                            作为起始权重继续训练
+                          </Button>
+                        </Tooltip>
+                      ) : (
+                        <Button
+                          icon={<Play size={13} />}
+                          onClick={() => handleContinueTrainingFromModel(selectedManagedModel.id)}
+                        >
+                          作为起始权重继续训练
+                        </Button>
+                      )}
 
                       <Button
                         icon={<DownloadSimple size={14} />}
                         onClick={() => void handleExportModel(selectedManagedModel.id, 'weight')}
                       >
-                        导出权重 (.pt)
+                        {selectedManagedModel.is_portable ? '导出便携包 (.zip)' : '导出权重 (.pt)'}
                       </Button>
 
                       {selectedManagedModel.has_run_backup && (
@@ -3858,7 +3869,7 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
         title={
           importTargetRole === 'start_weight'
             ? '导入外部起始权重 (.pt)'
-            : '导入模型权重 (.pt) 或恢复训练备份 (.zip)'
+            : '导入模型权重 (.pt)、便携推理包或训练备份 (.zip)'
         }
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 8 }}>
@@ -3869,7 +3880,7 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
             message={
               importTargetRole === 'start_weight'
                 ? '导入的 .pt 文件将通过 HearthPilot 网络架构校验，并自动选为本次训练的起始权重（不会自动替换当前实战推理模型）。'
-                : '支持单文件权重 (.pt) 或由「备份整次训练」导出的压缩包 (.zip，自动恢复卡组配置与评测记录，不会覆盖当前推理模型）。'
+                : '支持单文件权重 (.pt)、便携推理模型包 (.zip，免源码直接挂机与评测) 或「备份整次训练」压缩包 (.zip)，导入不会覆盖当前推理模型。'
             }
           />
 

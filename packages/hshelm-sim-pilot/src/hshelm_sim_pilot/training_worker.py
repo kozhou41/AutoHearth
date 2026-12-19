@@ -1553,14 +1553,30 @@ def run_paired_evaluation(job: dict[str, Any], should_stop) -> int:
     workers = max(1, min(games_per_model, min(8, cpu_cores)))
 
     from contextlib import ExitStack
+    from hshelm_sim_pilot.portable_model import (
+        is_portable_model_path,
+        mixed_gpu_server,
+        read_portable_manifest,
+    )
+
+    def _inspect_eval_cfg(ckpt: Path) -> Any:
+        if is_portable_model_path(ckpt):
+            raw_cfg = dict((read_portable_manifest(ckpt).get("config") or {}))
+            return SimpleNamespace(
+                mask_eot_dead_features=bool(raw_cfg.get("mask_eot_dead_features", False)),
+                eot_mask_version=int(raw_cfg.get("eot_mask_version", 1)),
+            )
+        meta = torch.load(ckpt, map_location="cpu", weights_only=True)
+        cfg = ta.model_config({"arch_version": 1, **(meta.get("config") or {})})
+        del meta
+        return cfg
 
     # Inspect both checkpoint configs so gpu_server receives exact EOT masking flags
-    before_meta = torch.load(before_ckpt, map_location="cpu", weights_only=True)
-    before_cfg = ta.model_config({"arch_version": 1, **(before_meta.get("config") or {})})
-    del before_meta
-    after_meta = torch.load(after_ckpt, map_location="cpu", weights_only=True)
-    after_cfg = ta.model_config({"arch_version": 1, **(after_meta.get("config") or {})})
-    del after_meta
+    before_is_portable = is_portable_model_path(before_ckpt)
+    after_is_portable = is_portable_model_path(after_ckpt)
+    any_portable = before_is_portable or after_is_portable
+    before_cfg = _inspect_eval_cfg(before_ckpt)
+    after_cfg = _inspect_eval_cfg(after_ckpt)
     gc.collect()
 
     def _mk_server_args(c: Any) -> SimpleNamespace:
@@ -1594,7 +1610,45 @@ def run_paired_evaluation(job: dict[str, Any], should_stop) -> int:
 
     try:
         with ExitStack() as stack:
-            if same_mask_cfg:
+            if any_portable:
+                if same_mask_cfg:
+                    port = stack.enter_context(
+                        mixed_gpu_server(
+                            exp_dir,
+                            before_ckpt,
+                            after_ckpt,
+                            device=device,
+                            bf16=False,
+                            mask_eot_dead_features=bool(before_cfg.mask_eot_dead_features),
+                            eot_mask_version=before_cfg.eot_mask_version,
+                        )
+                    )
+                    before_spec = f"gpu:127.0.0.1:{port}/0"
+                    after_spec = f"gpu:127.0.0.1:{port}/1"
+                else:
+                    port_before = stack.enter_context(
+                        mixed_gpu_server(
+                            exp_dir,
+                            before_ckpt,
+                            device=device,
+                            bf16=False,
+                            mask_eot_dead_features=bool(before_cfg.mask_eot_dead_features),
+                            eot_mask_version=before_cfg.eot_mask_version,
+                        )
+                    )
+                    port_after = stack.enter_context(
+                        mixed_gpu_server(
+                            exp_dir,
+                            after_ckpt,
+                            device=device,
+                            bf16=False,
+                            mask_eot_dead_features=bool(after_cfg.mask_eot_dead_features),
+                            eot_mask_version=after_cfg.eot_mask_version,
+                        )
+                    )
+                    before_spec = f"gpu:127.0.0.1:{port_before}/0"
+                    after_spec = f"gpu:127.0.0.1:{port_after}/0"
+            elif same_mask_cfg:
                 port = stack.enter_context(ta.gpu_server(before_server_args, before_ckpt, after_ckpt))
                 before_spec = f"gpu:127.0.0.1:{port}/0"
                 after_spec = f"gpu:127.0.0.1:{port}/1"

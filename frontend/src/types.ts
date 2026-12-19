@@ -543,10 +543,13 @@ export interface EvaluationJobStatus {
 export interface ManagedModelItem {
   id: string;
   display_name: string;
-  source: 'official' | 'trained' | 'imported' | 'restored' | string;
+  source: 'official' | 'trained' | 'imported' | 'restored' | 'portable' | string;
   source_label: string;
   recommended: boolean;
   is_active_inference: boolean;
+  is_portable?: boolean;
+  trainable?: boolean;
+  custom_layers?: string[];
   checkpoint_path: string;
   location_display: string;
   filename: string;
