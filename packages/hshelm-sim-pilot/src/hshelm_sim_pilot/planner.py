@@ -1464,6 +1464,11 @@ class HearthPilotPlanner:
             semantic_confidence=0.9,
         )
 
+    def _search_kept_timeline(self, client: Any) -> dict[str, Any]:
+        # Simulate dismissing the prompt without changing the live tracker.
+        request = self._tracker.build_advise_request()
+        return client.advise({**request, "pendingChoice": False})
+
     def _decide_rewind_timeline(
         self, state: Any, turn: int
     ) -> tuple[ActionKind, Optional[float]]:
@@ -1480,6 +1485,7 @@ class HearthPilotPlanner:
         pre_win = self._last_win_prob
         keep_win: Optional[float] = None
         client = self._client
+        search = None
         if client is not None:
             try:
                 if hasattr(client, "predict_winrate"):
@@ -1489,9 +1495,8 @@ class HearthPilotPlanner:
                 elif hasattr(client, "request"):
                     resp = client.request(self._tracker.build_winrate_request())
                 elif hasattr(client, "advise"):
-                    eval_req = self._tracker.build_advise_request()
-                    eval_req["pendingChoice"] = False
-                    resp = client.advise(eval_req)
+                    search = self._search_kept_timeline(client)
+                    resp = search
                 else:
                     resp = None
                 if isinstance(resp, dict) and resp.get("ok"):
@@ -1499,9 +1504,20 @@ class HearthPilotPlanner:
             except Exception:
                 keep_win = None
 
-        # If the post-effect outcome dropped win rate by >= 6.0 percentage points vs pre-play expectation,
-        # trigger Rewind (TIME_000tb) to reroll! Otherwise keep the current timeline (TIME_000ta).
-        if keep_win is not None and pre_win is not None and (pre_win - keep_win) >= 6.0:
+        # A board value can miss a forced win. Search only before undoing,
+        # reusing the result for clients that already evaluated via advise().
+        should_undo = keep_win is not None and pre_win is not None and pre_win - keep_win >= 6.0
+        if should_undo and search is None and hasattr(client, "advise"):
+            try:
+                search = self._search_kept_timeline(client)
+            except Exception as exc:
+                self._report(f"[HearthPilot] T{turn} 回溯斩杀复核失败，沿用胜率判断：{exc}")
+        if should_undo and isinstance(search, dict) and search.get("ok") and search.get("lethal") is True:
+            self._report(f"[策略推荐] T{turn} 回溯复核找到斩杀线，保留当前时间线")
+            keep_win = 100.0
+            should_undo = False
+
+        if should_undo:
             decision = ActionKind.TIMELINE_UNDO
             print(
                 f"[策略推荐] T{turn} 回溯评估：当前结果胜率 {keep_win:.1f}% 低于出牌预期 {pre_win:.1f}% "
