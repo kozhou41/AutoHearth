@@ -2,6 +2,27 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      (() => {
+        if (window.hsDesktop?.onOverlay) return;
+        // Keep the first paint in sync with readInitialThemeMode in App.tsx.
+        let mode;
+        try {
+          mode = localStorage.getItem('hs_mac_pilot_theme_mode');
+        } catch {
+          // Storage may be unavailable.
+        }
+        if (!['light', 'dark', 'system'].includes(mode)) {
+          mode = window.hsDesktop?.initialThemeMode || 'dark';
+        }
+        const dark = mode === 'system' ? matchMedia('(prefers-color-scheme: dark)').matches : mode === 'dark';
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+      })();
+    </script>
+    <style>
+      html[data-theme="dark"]:not([data-overlay]) { color-scheme: dark; background-color: var(--hs-bg, #090d14); }
+      html[data-theme="light"]:not([data-overlay]) { color-scheme: light; background-color: var(--hs-bg, #f3f5f9); }
+    </style>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/png" href="./logo.png" />
     <title>炉石星舵 · HearthStoneHelm</title>

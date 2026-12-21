@@ -39,7 +39,7 @@ declare global {
       isElectron: boolean;
       updateOverlay?: (data: OverlayData | null) => void;
       onOverlay?: (receive: (data: OverlayData) => void) => () => void;
-      overlayLayout?: (height: number, stopRect: DOMRectInit | null) => void;
+      overlayLayout?: (height: number, stopRect: DOMRectInit | null, viewportWidth: number) => void;
       platform: string;
       softwareRenderActive?: boolean;
       initialAlwaysRunAsAdmin?: boolean;

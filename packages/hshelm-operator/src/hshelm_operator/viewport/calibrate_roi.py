@@ -809,10 +809,10 @@ class CalibrationSession:
     def _ocr_worker(self) -> None:
         try:
             import numpy as np
-            from hshelm_strategies.hsbox.ocr.paddle_adapter import PaddleOcrAdapter
+            from hshelm_strategies.hsbox.ocr.paddle_adapter import get_shared_ocr_adapter
             from hshelm_strategies.hsbox.ocr.preprocess import iter_preprocess_recommendation
 
-            adapter = PaddleOcrAdapter()
+            adapter = get_shared_ocr_adapter()
             while self.running:
                 self.crop_event.wait(timeout=5.0)
                 self.crop_event.clear()

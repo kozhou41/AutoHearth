@@ -392,9 +392,9 @@ def api_stop(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         resident.record_manual_stop("用户停止（本局结束后）" if mode == "after_game" else "用户停止自动化")
         if resident.is_arm_running():
             try:
-                from hshelm_operator.actuator import battle_entry
-
-                battle_entry.request_cancel()
+                _be = sys.modules.get("hshelm_operator.actuator.battle_entry")
+                if _be is not None:
+                    _be.request_cancel()
             except Exception:
                 pass
     if mode == "after_game":
@@ -426,16 +426,18 @@ def api_stop(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
             state.CTRL.schedule = {"start": None, "end": None}
     if not keep_schedule:
         state.persist_schedule(None, None)
+    # 使用 sys.modules.get 避免在后台线程导入 torch / paddleocr 持有 Python 全局
+    # import lock 时阻塞「立即停止」指令（实测曾卡死 7s+ 导致前端超时强制重启后端）。
     try:
-        from hshelm_operator.actuator import click_driver
-
-        click_driver.request_cancel()
+        _cd = sys.modules.get("hshelm_operator.actuator.click_driver")
+        if _cd is not None:
+            _cd.request_cancel()
     except Exception:
         pass
     try:
-        from hshelm_operator.actuator import battle_entry
-
-        battle_entry.request_cancel()
+        _be = sys.modules.get("hshelm_operator.actuator.battle_entry")
+        if _be is not None:
+            _be.request_cancel()
     except Exception:
         pass
     try:
@@ -447,7 +449,7 @@ def api_stop(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
 
 
 def api_cancel(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    from hshelm_operator.actuator import battle_entry
+    _be = sys.modules.get("hshelm_operator.actuator.battle_entry")
 
     cancelled: list[str] = []
     notes: list[str] = []
@@ -467,7 +469,11 @@ def api_cancel(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         automating = state.CTRL.automation_thread is not None
 
     if entering or restarting or arming:
-        battle_entry.request_cancel()
+        if _be is not None:
+            try:
+                _be.request_cancel()
+            except Exception:
+                pass
         if entering:
             cancelled.append("进入对战（等待/点击循环）")
         if restarting:
@@ -479,9 +485,9 @@ def api_cancel(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
             state.CTRL.phase = "idle"
             state.CTRL.stopped_by = "user_cancel"
             try:
-                from hshelm_operator.actuator import click_driver
-
-                click_driver.request_cancel()
+                _cd = sys.modules.get("hshelm_operator.actuator.click_driver")
+                if _cd is not None:
+                    _cd.request_cancel()
             except Exception:
                 pass
             fsm.request_immediate_stop()

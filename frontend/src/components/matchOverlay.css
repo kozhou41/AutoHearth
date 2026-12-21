@@ -78,3 +78,12 @@ html[data-overlay], html[data-overlay] body, html[data-overlay] #root {
 .hud-result:is([data-result="执行中"], [data-result="待确认"]) { color: var(--blue); }
 .hud-result[data-result="执行中"] svg { animation: hud-spin 1s linear infinite; }
 @keyframes hud-spin { to { transform: rotate(360deg); } }
+
+.match-hud[data-compact] { padding-inline: 6px; border-radius: 9px; }
+.match-hud[data-compact] header { gap: 4px; padding-block: 5px; }
+.match-hud[data-compact] header img { width: 14px; height: 14px; }
+.match-hud[data-compact] header strong { font-size: 11px; }
+.match-hud[data-compact] header .ant-btn { font-size: 10px; height: 20px; padding-inline: 4px; }
+.match-hud[data-compact] .hud-live, .match-hud[data-compact] .hud-meta { font-size: 10.5px; }
+.match-hud[data-compact] .hud-meta, .match-hud[data-compact] section { padding-block: 5px; }
+.match-hud[data-compact] .hud-advice strong { font-size: 12px; }

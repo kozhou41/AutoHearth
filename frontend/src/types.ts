@@ -67,10 +67,12 @@ export interface HumanLikeConfig {
   enabled: boolean;
   preset: 'fast' | 'balanced' | 'casual';
   start_emote_enabled?: boolean;
+  lethal_emote_enabled?: boolean;
   hand_hover_enabled: boolean;
   minion_hover_enabled: boolean;
   board_click_enabled: boolean;
   think_hand_hover_enabled: boolean;
+  fakeout_enabled?: boolean;
   reset_mouse_to_corner: boolean;
   post_delay_min: number;
   post_delay_max: number;
@@ -153,11 +155,20 @@ export interface StatusSnapshot {
   advising?: boolean;
   match?: {
     id: string;
+    standby?: boolean;
+    fsm_state?: string;
+    state_label?: string;
     turn?: number;
     our_turn?: boolean;
     mulligan?: boolean;
     recommendation?: string | null;
-    window: { x: number; y: number; width: number; height: number } | null;
+    window: {
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      frame?: { x: number; y: number; width: number; height: number };
+    } | null;
   } | null;
   server_time: string;
   uptime_seconds: number;

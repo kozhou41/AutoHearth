@@ -1,7 +1,56 @@
-const { BrowserWindow, ipcMain, screen } = require('electron');
 const path = require('path');
 
+const WINDOW_GAP = 8;
+const SIDE_WIDTH = 204;
+const COMPACT_WIDTH = 174;
+
+function windowsOverlayLayout(client, frame, gameDisplay, displays, dockRight) {
+  const bottom = rect => rect.y + rect.height;
+  const right = rect => rect.x + rect.width;
+  const gameScreen = gameDisplay.bounds;
+  const fullscreen = [
+    client.x - gameScreen.x,
+    client.y - gameScreen.y,
+    right(client) - right(gameScreen),
+    bottom(client) - bottom(gameScreen),
+  ].every(distance => Math.abs(distance) <= 2);
+
+  if (!fullscreen) {
+    for (const side of ['right', 'left']) {
+      for (const width of [SIDE_WIDTH, COMPACT_WIDTH]) {
+        const compact = width === COMPACT_WIDTH;
+        const minHeight = compact ? 116 : 240;
+        const adjacentX = side === 'right' ? right(frame) + WINDOW_GAP : frame.x - width - WINDOW_GAP;
+        let nearest = null;
+        for (const { workArea } of displays) {
+          const leftEdge = workArea.x + WINDOW_GAP;
+          const rightEdge = right(workArea) - WINDOW_GAP;
+          const topEdge = workArea.y + WINDOW_GAP;
+          const bottomEdge = bottom(workArea) - WINDOW_GAP;
+          if (client.y >= bottomEdge || bottom(client) <= topEdge || bottomEdge - topEdge < minHeight) continue;
+          const x = side === 'right' ? Math.max(adjacentX, leftEdge) : Math.min(adjacentX, rightEdge - width);
+          if (x < leftEdge || x + width > rightEdge) continue;
+          const y = Math.max(topEdge, Math.min(client.y + WINDOW_GAP, bottomEdge - minHeight));
+          if (!nearest || Math.abs(x - adjacentX) < Math.abs(nearest.x - adjacentX)) {
+            nearest = { x, y, width, maxHeight: bottomEdge - y, compact };
+          }
+        }
+        if (nearest) return nearest;
+      }
+    }
+  }
+
+  const visibleScreen = fullscreen ? gameScreen : gameDisplay.workArea;
+  const left = Math.max(client.x, visibleScreen.x) + WINDOW_GAP;
+  const rightEdge = Math.min(right(client), right(visibleScreen)) - WINDOW_GAP;
+  const y = Math.max(client.y, visibleScreen.y) + WINDOW_GAP;
+  const maxHeight = Math.min(bottom(client), bottom(visibleScreen)) - y - WINDOW_GAP;
+  if (rightEdge - left < COMPACT_WIDTH || maxHeight < 80) return null;
+  return { x: dockRight ? rightEdge - COMPACT_WIDTH : left, y, width: COMPACT_WIDTH, maxHeight, compact: true };
+}
+
 function bindMatchOverlay(main, getOverlayIndexPath) {
+  const { BrowserWindow, ipcMain, screen } = require('electron');
   let panel = null;
   let latest = null;
   let ready = false;
@@ -80,39 +129,57 @@ function bindMatchOverlay(main, getOverlayIndexPath) {
     panel = null;
   }
 
-  function position() {
+  function placement() {
     const game = latest?.window;
-    if (!game || !height || !ready || !panel || panel.isDestroyed()) return;
+    if (!game) return null;
     const rawRect = {
       x: Math.round(Number(game.x) || 0),
       y: Math.round(Number(game.y) || 0),
       width: Math.max(1, Math.round(Number(game.width) || 0)),
       height: Math.max(1, Math.round(Number(game.height) || 0)),
     };
-    const rect =
-      process.platform === 'win32'
-        ? screen.screenToDipRect(null, rawRect)
-        : rawRect;
-    if (!rect || rect.width < 320 || rect.height < 240) return;
+    const win32 = process.platform === 'win32';
+    const rect = win32 ? screen.screenToDipRect(null, rawRect) : rawRect;
+    if (!rect || rect.width < 320 || rect.height < 240) return null;
+    const dockRight = Boolean(latest?.dockRight);
+    if (win32) {
+      const frame = game.frame ? screen.screenToDipRect(null, game.frame) : rect;
+      return windowsOverlayLayout(rect, frame, screen.getDisplayMatching(rect), screen.getAllDisplays(), dockRight);
+    }
+
     const inset = Math.round(Math.min(8, rect.width * 0.006));
-    // Stay strictly inside the far-left (HearthPilot) or far-right (Windows Box mode,
-    // avoiding Hearthstone Box's left-side OCR panel x=7..278) dark table margin.
     const scale = Math.min(rect.height / 1080, rect.width / 1440);
     const logicalOriginX = (rect.width - 1920 * scale) * 0.5;
     const safeRight = Math.floor(logicalOriginX + 365 * scale) - 6;
     const maxSafeWidth = Math.max(212, safeRight - inset);
     const width = Math.round(Math.min(maxSafeWidth, Math.max(216, Math.min(244, rect.width * 0.16))));
-    const dockRight = Boolean(latest?.dockRight);
     const x = dockRight
       ? Math.round(rect.x + rect.width - width - inset)
       : Math.round(rect.x) + inset;
-    const bounds = {
+    return {
       x,
       y: Math.round(rect.y) + inset,
       width,
-      height: Math.max(80, Math.min(Math.round(height), Math.round(rect.height) - 2 * inset)),
+      maxHeight: Math.round(rect.height) - 2 * inset,
+    };
+  }
+
+  function position(layout = placement()) {
+    if (!layout || !height || !ready || !panel || panel.isDestroyed()) return;
+    const bounds = {
+      x: Math.round(layout.x),
+      y: Math.round(layout.y),
+      width: layout.width,
+      height: Math.max(80, Math.min(Math.round(height), Math.floor(layout.maxHeight))),
     };
     const current = panel.getBounds();
+    if (process.platform === 'win32' && current.width !== bounds.width) {
+      stopRect = null;
+      if (interactive) {
+        panel.setIgnoreMouseEvents(true, { forward: true });
+        interactive = false;
+      }
+    }
     if (Object.keys(bounds).some(key => current[key] !== bounds[key])) panel.setBounds(bounds);
     if (!panel.isVisible()) {
       ensureOverlayLevel(panel);
@@ -137,13 +204,27 @@ function bindMatchOverlay(main, getOverlayIndexPath) {
     }
   }
 
+  function present() {
+    const layout = placement();
+    if (!layout) {
+      if (panel?.isVisible()) hide();
+      return;
+    }
+    panel.webContents.send('hs:match-data', process.platform === 'win32'
+      ? { ...latest, compact: layout.compact }
+      : latest
+    );
+    position(layout);
+  }
+
   function create(indexHtmlPath) {
     ready = false;
     height = 0;
     stopRect = null;
     const win = new BrowserWindow({
       title: '炉石星舵 · 对局',
-      width: 370, height: 500, show: false, frame: false,
+      width: process.platform === 'win32' ? SIDE_WIDTH : 370,
+      height: 500, show: false, frame: false,
       transparent: true, backgroundColor: '#00000000',
       focusable: false, skipTaskbar: true, resizable: false,
       acceptFirstMouse: true,
@@ -193,21 +274,20 @@ function bindMatchOverlay(main, getOverlayIndexPath) {
     expiry = setTimeout(hide, 5000);
     if (!panel || panel.isDestroyed()) create(indexHtmlPath);
     if (ready && panel && !panel.isDestroyed()) {
-      panel.webContents.send('hs:match-data', data);
-      position();
+      present();
     }
   }
 
   function onReady(event) {
     if (event.sender !== panel?.webContents) return;
     ready = true;
-    if (latest) panel.webContents.send('hs:match-data', latest);
+    if (latest) present();
   }
 
-  function onLayout(event, measuredHeight, button) {
+  function onLayout(event, measuredHeight, button, viewportWidth) {
     if (event.sender !== panel?.webContents) return;
     height = measuredHeight;
-    stopRect = button;
+    stopRect = process.platform !== 'win32' || viewportWidth === panel.getContentBounds().width ? button : null;
     position();
   }
 
@@ -224,4 +304,4 @@ function bindMatchOverlay(main, getOverlayIndexPath) {
   });
 }
 
-module.exports = { bindMatchOverlay };
+module.exports = { bindMatchOverlay, windowsOverlayLayout };

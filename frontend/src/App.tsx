@@ -106,6 +106,10 @@ function InnerShell({
     try {
       const snap = await api.getStatus();
       if (request !== statusRequest.current) return;
+      if (typeof snap?.server_time !== 'string' || typeof snap.running !== 'boolean') {
+        setConnected(false);
+        return;
+      }
       setStatus(snap);
       setConnected(true);
       if (!serverThemeSyncedRef.current) {
@@ -222,6 +226,8 @@ function InnerShell({
   }, []);
 
   const isRunning = Boolean(status?.running || status?.starting);
+  const isInitializing = status === null;
+  const isReconnecting = !isInitializing && !connected;
   const view = useMemo(() => matchView(status, logs), [status, logs]);
   useEffect(() => {
     const visible = connected && !showInitPage && view?.window;
@@ -272,9 +278,9 @@ function InnerShell({
               <Tag
                 bordered={false}
                 color={
-                  showInitPage
+                  showInitPage || isInitializing
                     ? 'processing'
-                    : !connected
+                    : isReconnecting
                       ? 'error'
                       : isRunning || status?.advising
                         ? 'success'
@@ -295,9 +301,9 @@ function InnerShell({
                 <span
                   className={`hs-status-dot ${isRunning ? 'pulsing' : ''}`}
                   style={{
-                    backgroundColor: showInitPage
+                    backgroundColor: showInitPage || isInitializing
                       ? '#3b82f6'
-                      : !connected
+                      : isReconnecting
                         ? '#ef4444'
                         : isRunning || status?.advising
                           ? '#10b981'
@@ -308,10 +314,10 @@ function InnerShell({
                 />
                 {showInitPage
                   ? '系统授权'
-                  : !connected
-                    ? '正在重新连接…'
-                    : !status
-                      ? '准备中…'
+                  : !status
+                    ? '正在初始化…'
+                    : isReconnecting
+                      ? '正在重新连接…'
                       : status.advising
                         ? '只读推荐'
                         : isRunning
@@ -488,7 +494,7 @@ function InnerShell({
                 ) : (
                   <div className="hs-cockpit-loading" role="status">
                     <Spin size="small" />
-                    <span>{connected ? '正在准备作战中枢…' : '暂时无法连接，正在重试…'}</span>
+                    <span>正在启动本地服务，请稍候…</span>
                   </div>
                 ))}
                 {activeTab === 'training' && (

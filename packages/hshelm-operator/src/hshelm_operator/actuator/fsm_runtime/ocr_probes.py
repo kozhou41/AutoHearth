@@ -186,6 +186,34 @@ def player_turn_ready(fsm, snapshot) -> bool:
         started_at = float(getattr(fsm, "_turn_tasklist_wait_started_at", now) or now)
         if now - started_at < _TASKLIST_ONLY_GRACE_SECONDS:
             return False
+    # Windows 盒子 DOM 模式：若 PaddleOCR 仍在后台冷启动加载（35-44s），不要同步阻塞
+    # 去 OCR 右侧「结束回合」按钮！等过短暂的回合切换动画（2.0s）且盒子 DOM 已输出推荐
+    # （或满 2.8s 兜底）后直接放行，避免首局第 1/2 回合原地卡死烧绳。
+    if (
+        getattr(fsm, "_box_dom_dom_only", False)
+        and getattr(fsm, "_box_dom_dom_reader", None) is not None
+        and ocr_backend_is_cold_paddle(fsm)
+    ):
+        if getattr(fsm, "_turn_box_dom_wait_key", None) != probe_key:
+            fsm._turn_box_dom_wait_key = probe_key
+            fsm._turn_box_dom_wait_started_at = now
+        elapsed = now - float(getattr(fsm, "_turn_box_dom_wait_started_at", now) or now)
+        if elapsed < 2.0:
+            return False
+        dom_ready = box_dom_text_hint(fsm) == "盒子 DOM 已有推荐文本"
+        if dom_ready or elapsed >= 2.8:
+            fsm.player_turn_ready_key = probe_key
+            if turn is not None and int(turn) > 0:
+                fsm.manual_controller.output(
+                    f"[SYS] 回合 {int(turn)} 盒子 DOM 已就绪（跳过冷启动 OCR 等待），开始本轮推荐读取。"
+                )
+            else:
+                fsm.manual_controller.output(
+                    "[SYS] 盒子 DOM 已就绪（跳过冷启动 OCR 等待），开始本轮推荐读取。"
+                )
+            fsm._on_player_turn_became_ready(snapshot, probe_key)
+            return True
+        return False
     if fsm._turn_ready_probe_key != probe_key:
         fsm._turn_ready_probe_key = probe_key
         fsm._turn_ready_next_probe_at = now
@@ -287,10 +315,15 @@ def confirm_button_present(fsm) -> bool:
         if not fsm._box_dom_ocr_fallback:
             return False
     if (
-        not getattr(getattr(fsm, "recommendation_flow", None), "box_ai", True)
-        and getattr(getattr(fsm, "log_state", None), "available", False)
-        and ocr_backend_is_cold_paddle(fsm)
-    ):
+        (
+            not getattr(getattr(fsm, "recommendation_flow", None), "box_ai", True)
+            and getattr(getattr(fsm, "log_state", None), "available", False)
+        )
+        or (
+            getattr(fsm, "_box_dom_dom_only", False)
+            and getattr(fsm, "_box_dom_mulligan_reader", None) is not None
+        )
+    ) and ocr_backend_is_cold_paddle(fsm):
         return False
     return fsm._ocr_confirm_button_present()
 

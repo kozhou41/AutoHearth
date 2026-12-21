@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 import { matchView } from '../src/matchView.ts';
+
+const { windowsOverlayLayout } = createRequire(import.meta.url)('../../desktop/match-overlay.cjs');
 
 const status = {
   running: true, in_game: true, strategy: { key: 'hearthpilot:克苏恩瞎' },
@@ -132,8 +135,96 @@ test('SDK external and rule strategies show friendly deck labels and parse read-
   assert.deepEqual(rewindView.plan.steps, ['时间线：回溯（点左侧「回溯」） · 规则评分 -11.5']);
 });
 
+test('standby and matchmaking phases keep overlay visible with friendly hints', () => {
+  const matchingStatus = {
+    ...status,
+    in_game: false,
+    state: 'Match Opponent',
+    strategy: { key: 'hsbox' },
+    box_dom: { enabled: true },
+    match: {
+      id: 'standby:Match Opponent',
+      standby: true,
+      fsm_state: 'Match Opponent',
+      state_label: '匹配对手',
+      window: { x: 0, y: 0, width: 1920, height: 1080 },
+    },
+  };
+  const view = matchView(matchingStatus, [log('进入对战 +3.1s：已点「开始匹配」')]);
+  assert.ok(view);
+  assert.equal(view.standby, true);
+  assert.equal(view.phase, '匹配对手');
+  assert.match(view.statusHint, /搜寻对手/);
+  assert.equal(view.automatic, true);
+  assert.equal(view.events[0].text, '已点击开始匹配');
+
+  const advisorStandby = matchView(
+    {
+      ...matchingStatus,
+      running: false,
+      advising: true,
+      match: { ...matchingStatus.match, id: 'standby:advising', fsm_state: '' },
+    },
+    [],
+  );
+  assert.ok(advisorStandby);
+  assert.equal(advisorStandby.standby, true);
+  assert.equal(advisorStandby.automatic, false);
+  assert.equal(advisorStandby.phase, '备战待命');
+});
+
+const monitor = {
+  bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+  workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+};
+
+test('Windows match overlay prefers the right side and clears the outer game frame', () => {
+  const client = { x: 200, y: 100, width: 1400, height: 820 };
+  const frame = { x: 192, y: 66, width: 1416, height: 862 };
+  assert.deepEqual(windowsOverlayLayout(client, frame, monitor, [monitor], false), {
+    x: 1616, y: 108, width: 204, maxHeight: 924, compact: false,
+  });
+});
+
+test('Windows match overlay switches left when the right side has insufficient room', () => {
+  const client = { x: 260, y: 100, width: 1520, height: 820 };
+  const frame = { x: 252, y: 66, width: 1536, height: 862 };
+  assert.deepEqual(windowsOverlayLayout(client, frame, monitor, [monitor], true), {
+    x: 40, y: 108, width: 204, maxHeight: 924, compact: false,
+  });
+});
+
+test('Windows match overlay can still fit outside using the compact width', () => {
+  const client = { x: 8, y: 100, width: 1710, height: 820 };
+  const frame = { x: 0, y: 66, width: 1726, height: 862 };
+  assert.deepEqual(windowsOverlayLayout(client, frame, monitor, [monitor], true), {
+    x: 1734, y: 108, width: 174, maxHeight: 924, compact: true,
+  });
+});
+
+test('Windows match overlay stays inside the game when both sides are too narrow', () => {
+  const client = { x: 50, y: 100, width: 1820, height: 820 };
+  assert.deepEqual(windowsOverlayLayout(client, client, monitor, [monitor], true), {
+    x: 1688, y: 108, width: 174, maxHeight: 804, compact: true,
+  });
+});
+
+test('Windows match overlay uses the adjacent work area except in fullscreen', () => {
+  const rightMonitor = {
+    bounds: { x: 1920, y: 0, width: 1280, height: 720 },
+    workArea: { x: 1920, y: 40, width: 1280, height: 680 },
+  };
+  const client = { x: 50, y: 20, width: 1820, height: 980 };
+  const displays = [monitor, rightMonitor];
+  assert.deepEqual(windowsOverlayLayout(client, client, monitor, displays, true), {
+    x: 1928, y: 48, width: 204, maxHeight: 664, compact: false,
+  });
+  assert.deepEqual(windowsOverlayLayout(monitor.bounds, monitor.bounds, monitor, displays, true), {
+    x: 1738, y: 8, width: 174, maxHeight: 1064, compact: true,
+  });
+});
+
 test('macOS match overlay recreates and re-attaches cleanly after hide so closing once never kills it', async () => {
-  const { createRequire } = await import('node:module');
   const { fileURLToPath } = await import('node:url');
   const req = createRequire(import.meta.url);
   const path = await import('node:path');

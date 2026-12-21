@@ -278,8 +278,10 @@ DEFAULT_HUMAN_LIKE = {
 DEFAULT_HUMAN_LIKE_EXTRAS = {
     "preset": "balanced",
     "start_emote_enabled": True,
+    "lethal_emote_enabled": False,
     "board_click_enabled": True,
     "think_hand_hover_enabled": True,
+    "fakeout_enabled": False,
     "reset_mouse_to_corner": False,
     "drag_ratio": 1.0 if sys.platform == "darwin" else 0.5,
 }

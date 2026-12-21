@@ -97,13 +97,98 @@ function operationRows(logs: LogEntry[], options?: { isBoxMode?: boolean }) {
   return rows.slice(-5);
 }
 
+function standbyPresentation(
+  status: StatusSnapshot,
+  fsmState: string,
+  automatic: boolean,
+): { phase: string; hint: string } {
+  if (!automatic) {
+    return {
+      phase: '备战待命',
+      hint: '进入对局后将自动展示实时打法推荐',
+    };
+  }
+  if (status.starting && !status.running) {
+    return {
+      phase: '准备中',
+      hint: '正在初始化引擎与对局状态…',
+    };
+  }
+  switch (fsmState) {
+    case 'Main Menu':
+    case 'Wait Main Menu':
+      return { phase: '主界面', hint: '正在主界面进入传统对战…' };
+    case 'Choosing Hero':
+      return { phase: '备战选牌', hint: '正在确认套牌并准备开始匹配…' };
+    case 'Match Opponent':
+      return { phase: '匹配对手', hint: '正在搜寻对手，请稍候…' };
+    case 'Quitting Battle':
+      return { phase: '对局结算', hint: '正在结算本局并准备下一场…' };
+    case 'Leave HS':
+      return { phase: '等待炉石', hint: '等待炉石传说窗口就绪…' };
+    case 'Error':
+      return { phase: '状态恢复', hint: '正在检测画面并尝试自动恢复…' };
+    default:
+      return {
+        phase: status.match?.state_label || status.state_label || '备战中',
+        hint: '正在等待进入对局…',
+      };
+  }
+}
+
 export function matchView(status: StatusSnapshot | null, logs: LogEntry[]) {
   const match = status?.match;
-  if (!status?.in_game || !match || (!status.running && !status.advising)) return null;
-  const current = logs.filter(entry => entry.match_id === match.id);
-  const automatic = Boolean(status.running && !status.advising);
-  const opponent = !match.mulligan && match.our_turn === false;
+  const isStandby = Boolean(match?.standby);
+  const active = Boolean(status?.running || status?.starting || status?.advising);
+  if (!match || !active || (!status?.in_game && !isStandby)) return null;
+  const automatic = Boolean((status.running || status.starting) && !status.advising);
   const isBoxMode = status.strategy.key === 'hsbox';
+  const isSdkStrategy = /^(?:rule|ext|http):/.test(status.strategy.key);
+  const deckLabel = isBoxMode
+    ? status.box_dom?.enabled === false
+      ? '盒子 OCR'
+      : '盒子 DOM'
+    : isSdkStrategy && status.strategy.label
+      ? status.strategy.label
+          .replace(/^(?:外部策略|内置规则|远程策略)\s*·\s*/, '')
+          .replace(/\s+v\d[\w.-]*$/, '')
+          .trim() || status.strategy.key
+      : status.strategy.key.replace(/^hearthpilot:/, '');
+
+  if (isStandby) {
+    const fsmState = match.fsm_state || status.state || '';
+    const { phase, hint } = standbyPresentation(status, fsmState, automatic);
+    const recentEvents: { time: string; text: string }[] = [];
+    for (const entry of logs.slice(-24)) {
+      const line = textOf(entry);
+      if (!line) continue;
+      let text = '';
+      if (/开始匹配|已点「开始匹配」/.test(line)) text = '已点击开始匹配';
+      else if (/选择套牌界面|进入匹配/.test(line)) text = '已进入选套牌界面';
+      else if (/正在进入传统对战|进入传统对战/.test(line)) text = '正在进入传统对战';
+      else if (/你赢得了这场对战/.test(line)) text = '上局胜利，准备下一局';
+      else if (/你输掉了这场对战/.test(line)) text = '上局结束，准备下一局';
+      else if (['WARN', 'ERROR'].includes(entry.eff_level || entry.level)) text = line;
+      if (text && recentEvents.at(-1)?.text !== text) recentEvents.push({ time: timeOf(entry), text });
+    }
+    return {
+      id: match.id,
+      standby: true,
+      statusHint: hint,
+      automatic,
+      deck: deckLabel,
+      dockRight: isBoxMode,
+      turn: null as number | null,
+      phase,
+      plan: parseLatestStrategy([]),
+      operations: [] as Operation[],
+      events: recentEvents.slice(-2),
+      window: match.window,
+    };
+  }
+
+  const current = logs.filter(entry => entry.match_id === match.id);
+  const opponent = !match.mulligan && match.our_turn === false;
   let plan = parseLatestStrategy(current, { allowBoxFallback: isBoxMode });
   if (!automatic && plan.timestamp && !match.recommendation) plan = parseLatestStrategy([]);
   if (!automatic && match.recommendation) {
@@ -143,19 +228,10 @@ export function matchView(status: StatusSnapshot | null, logs: LogEntry[]) {
     else if (['WARN', 'ERROR'].includes(entry.eff_level || entry.level)) text = line;
     if (text && events.at(-1)?.text !== text) events.push({ time: timeOf(entry), text });
   }
-  const isSdkStrategy = /^(?:rule|ext|http):/.test(status.strategy.key);
-  const deckLabel = isBoxMode
-    ? status.box_dom?.enabled === false
-      ? '盒子 OCR'
-      : '盒子 DOM'
-    : isSdkStrategy && status.strategy.label
-      ? status.strategy.label
-          .replace(/^(?:外部策略|内置规则|远程策略)\s*·\s*/, '')
-          .replace(/\s+v\d[\w.-]*$/, '')
-          .trim() || status.strategy.key
-      : status.strategy.key.replace(/^hearthpilot:/, '');
   return {
     id: match.id,
+    standby: false,
+    statusHint: '',
     automatic,
     deck: deckLabel,
     dockRight: isBoxMode,
@@ -168,4 +244,4 @@ export function matchView(status: StatusSnapshot | null, logs: LogEntry[]) {
   };
 }
 
-export type OverlayData = NonNullable<ReturnType<typeof matchView>> & { dark: boolean };
+export type OverlayData = NonNullable<ReturnType<typeof matchView>> & { dark: boolean; compact?: boolean };

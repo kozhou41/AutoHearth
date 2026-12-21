@@ -6,6 +6,15 @@ const softwareRenderActive = (process.argv || []).includes('--hs-software-render
 const initialAlwaysRunAsAdmin = (process.argv || []).includes('--hs-always-admin=1');
 
 const isOverlay = process.argv.includes('--hs-match-overlay');
+if (process.platform === 'win32' && !isOverlay && location.pathname.endsWith('/splash.html')) {
+  const observer = new PerformanceObserver((list) => {
+    if (!list.getEntriesByName('first-contentful-paint').length) return;
+    observer.disconnect();
+    ipcRenderer.send('hs:splash-painted');
+  });
+  observer.observe({ type: 'paint', buffered: true });
+}
+
 contextBridge.exposeInMainWorld('hsDesktop', isOverlay ? {
   isElectron: true,
   platform: process.platform,
@@ -16,7 +25,8 @@ contextBridge.exposeInMainWorld('hsDesktop', isOverlay ? {
     ipcRenderer.send('hs:match-ready');
     return () => ipcRenderer.removeListener('hs:match-data', handler);
   },
-  overlayLayout: (height, stopRect) => ipcRenderer.send('hs:match-layout', height, stopRect),
+  overlayLayout: (height, stopRect, viewportWidth) =>
+    ipcRenderer.send('hs:match-layout', height, stopRect, viewportWidth),
   forceStopBackend: () => ipcRenderer.invoke('hs:force-stop-backend'),
 } : {
   isElectron: true,

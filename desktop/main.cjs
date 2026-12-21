@@ -90,6 +90,7 @@ function maybeElevateWindowsOnStartup() {
 
 const rpcBridge = new RpcBridge();
 let mainWindow = null;
+let pendingSplashWindow = null;
 let appTray = null;
 let activeProjectRoot = null;
 let isQuitting = false;
@@ -1181,11 +1182,56 @@ async function createMainWindow() {
 
   bindMatchOverlay(mainWindow, () => resolveBundledReactIndex(activeProjectRoot));
 
+  const win = mainWindow;
+  const contents = win.webContents;
+  if (IS_WIN) pendingSplashWindow = win;
+  let opacityTimer;
+  const visibilityGuardTimer = setTimeout(revealMainWindow, 5000);
+
+  function clearStartupWait() {
+    clearTimeout(visibilityGuardTimer);
+    clearTimeout(opacityTimer);
+    win.removeListener('ready-to-show', onReady);
+    contents.removeListener('ipc-message', onSplashPaint);
+    if (pendingSplashWindow === win) pendingSplashWindow = null;
+  }
+
+  function revealMainWindow() {
+    clearStartupWait();
+    if (win.isDestroyed() || win !== mainWindow) return;
+    if (opacityTimer) {
+      win.setOpacity(1);
+      win.setIgnoreMouseEvents(false);
+      opacityTimer = undefined;
+      if (!win.isVisible()) return;
+    }
+    if (IS_WIN) win.setSkipTaskbar(false);
+    win.show();
+  }
+
+  function onSplashPaint(_event, channel) {
+    if (channel === 'hs:splash-painted') revealMainWindow();
+  }
+
+  function onReady() {
+    if (!IS_WIN) return revealMainWindow();
+    // Let Chromium paint without exposing the blank window or taking focus.
+    clearTimeout(visibilityGuardTimer);
+    opacityTimer = setTimeout(revealMainWindow, 1000);
+    win.setIgnoreMouseEvents(true);
+    win.setOpacity(0);
+    win.showInactive();
+  }
+
+  if (IS_WIN) contents.on('ipc-message', onSplashPaint);
+  win.once('ready-to-show', onReady);
+  win.once('closed', clearStartupWait);
+
   const showFallbackDiagnostic = (title, summary, detail) => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow !== win || win.isDestroyed()) return;
     try {
-      if (IS_WIN) mainWindow.setSkipTaskbar(false);
-      if (!mainWindow.isVisible()) mainWindow.show();
+      if (pendingSplashWindow === win) revealMainWindow();
+      if (!win.isVisible()) win.show();
       const html = buildFallbackDiagnosticHtml({
         title,
         summary,
@@ -1233,18 +1279,6 @@ async function createMainWindow() {
     }
     return { action: 'deny' };
   });
-
-  let mainWindowShown = false;
-  const revealMainWindow = () => {
-    if (mainWindowShown || !mainWindow || mainWindow.isDestroyed()) return;
-    mainWindowShown = true;
-    if (IS_WIN) mainWindow.setSkipTaskbar(false);
-    mainWindow.show();
-  };
-
-  mainWindow.once('ready-to-show', revealMainWindow);
-  const visibilityGuardTimer = setTimeout(revealMainWindow, 5000);
-  mainWindow.once('closed', () => clearTimeout(visibilityGuardTimer));
 
   mainWindow.on('close', (e) => {
     if ((!IS_MAC && !IS_WIN) || isQuitting) return;
@@ -1642,6 +1676,7 @@ ipcMain.on('hs:theme-changed', (_event, isDark) => {
 });
 
 function showAndFocusMainWindow() {
+  if (mainWindow && mainWindow === pendingSplashWindow) return;
   if (mainWindow && !mainWindow.isDestroyed()) {
     if (IS_WIN) mainWindow.setSkipTaskbar(false);
     if (mainWindow.isMinimized()) mainWindow.restore();
@@ -1714,11 +1749,17 @@ function createWindowsTray() {
   if (!IS_WIN || appTray) return;
   try {
     const iconPath = path.join(__dirname, 'logo.png');
-    const trayImg = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 });
+    const logo = nativeImage.createFromPath(iconPath);
+    const { width, height } = logo.getSize();
+    // Remove most of the logo's transparent border and keep enough detail for scaled Windows trays.
+    const inset = Math.round(Math.min(width, height) * 0.09);
+    const trayImg = logo.crop({ x: inset, y: inset, width: width - 2 * inset, height: height - 2 * inset })
+      .resize({ width: 32, height: 32 });
     appTray = new Tray(trayImg);
     appTray.setToolTip('炉石星舵 · HearthStoneHelm');
     refreshWindowsTrayMenu();
     appTray.on('click', () => {
+      if (mainWindow && mainWindow === pendingSplashWindow) return;
       if (mainWindow && !mainWindow.isDestroyed()) {
         if (mainWindow.isVisible() && !mainWindow.isMinimized()) mainWindow.focus();
         else showAndFocusMainWindow();

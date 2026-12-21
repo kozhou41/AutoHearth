@@ -46,7 +46,7 @@ const PRESET_PROFILES: Record<
     drag_ratio: 1.0,
   },
   balanced: {
-    desc: '均衡自然（推荐）：模拟真实玩家思考、扫视手牌与目标端详节奏',
+    desc: '均衡自然（推荐）：模拟真实玩家思考、扫视手牌与目标端详节奏（默认关闭出牌假动作）',
     post_delay_min: 0.45,
     post_delay_max: 1.25,
     hover_min: 0.5,
@@ -77,10 +77,12 @@ export const HumanizationPanel: React.FC<HumanizationPanelProps> = ({
     enabled: false,
     preset: 'balanced',
     start_emote_enabled: true,
+    lethal_emote_enabled: false,
     hand_hover_enabled: true,
     minion_hover_enabled: true,
     board_click_enabled: false,
     think_hand_hover_enabled: true,
+    fakeout_enabled: false,
     reset_mouse_to_corner: false,
     post_delay_min: 0.45,
     post_delay_max: 1.25,
@@ -284,6 +286,38 @@ export const HumanizationPanel: React.FC<HumanizationPanelProps> = ({
                     size="small"
                     checked={human.start_emote_enabled ?? true}
                     onChange={(v) => setHuman((p) => ({ ...p, start_emote_enabled: v }))}
+                  />
+                </div>
+              </Col>
+
+              <Col xs={24} sm={12}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div>
+                    <Text strong>斩杀时发送「打得不错」表情</Text>
+                    <div style={{ fontSize: 12, color: 'var(--hs-text-muted)' }}>
+                      默认关闭；开启后检测到斩杀或击杀对手时发一次「打得不错」
+                    </div>
+                  </div>
+                  <Switch
+                    size="small"
+                    checked={Boolean(human.lethal_emote_enabled)}
+                    onChange={(v) => setHuman((p) => ({ ...p, lethal_emote_enabled: v }))}
+                  />
+                </div>
+              </Col>
+
+              <Col xs={24} sm={12}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div>
+                    <Text strong>出牌假动作 / 犹豫试探</Text>
+                    <div style={{ fontSize: 12, color: 'var(--hs-text-muted)' }}>
+                      默认关闭；开启后法术偶发拖出收回或假目标试探
+                    </div>
+                  </div>
+                  <Switch
+                    size="small"
+                    checked={Boolean(human.fakeout_enabled)}
+                    onChange={(v) => setHuman((p) => ({ ...p, fakeout_enabled: v }))}
                   />
                 </div>
               </Col>

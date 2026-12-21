@@ -43,7 +43,7 @@ from hshelm_operator.core.application.recommendation_flow import (
 from hshelm_operator.core.adapters.legacy.actions import ActionCancelled
 from hshelm_operator.core.adapters.legacy.recommendation import RecommendationAdapter
 from hshelm_sim_pilot.planner import HearthPilotPlanner
-from hshelm_strategies.hsbox.ocr.paddle_adapter import PaddleOcrAdapter
+from hshelm_strategies.hsbox.ocr.paddle_adapter import PaddleOcrAdapter, get_shared_ocr_adapter
 from hshelm_strategies.hsbox.ocr.stable_reader import OcrRejectedError, StableRecommendationReader
 from hshelm_operator.core.adapters.legacy.recommendation_parser import RecommendationParser
 from hshelm_operator.actuator.recommendation_config import RecommendationConfig
@@ -558,7 +558,7 @@ def initialize_recommendation_automation():
 
     if recommendation_reader is None:
         recommendation_reader = StableRecommendationReader(
-            recommendation_config, PaddleOcrAdapter(),
+            recommendation_config, get_shared_ocr_adapter(),
             text_normalizer=recommendation_parser.normalize_action_text)
     if mulligan_reader is None:
         mulligan_reader = StableRecommendationReader(
@@ -587,11 +587,12 @@ def initialize_recommendation_automation():
             _box_dom_dom_only = settings["dom_only"]
             _box_dom_dom_reader = active_reader
             _box_dom_mulligan_reader = active_mulligan_reader
-        # 盒子 DOM/OCR 模式下利用匹配与 18s 换牌等待窗口在后台预热 PaddleOCR，
-        # 避免首局第 1/2 回合查「结束回合」按钮时同步冷加载卡死 35-44s 导致烧绳。
-        ocr_warmup = getattr(getattr(recommendation_reader, "backend", None), "warmup_async", None)
-        if callable(ocr_warmup):
-            ocr_warmup()
+        else:
+            # 仅在纯盒子 OCR 模式下异步预热 PaddleOCR；盒子 DOM 模式全程走 DOM/Power.log/像素识别，
+            # 不在启动时拉起 500MB+ 的 PaddleOCR，避免与启动流程抢占 GIL/导入锁导致卡顿。
+            ocr_warmup = getattr(getattr(recommendation_reader, "backend", None), "warmup_async", None)
+            if callable(ocr_warmup):
+                ocr_warmup()
     else:
         engine = get_decision_engine(strategy)
         engine.reset_game()
@@ -675,6 +676,7 @@ def initialize_recommendation_automation():
 _turn_start_delay_key = None
 _my_turn_started_at = 0.0
 _greeted_game_generation = None
+_well_played_game_generation = None
 
 
 def _is_start_emote_enabled() -> bool:
@@ -687,6 +689,85 @@ def _is_start_emote_enabled() -> bool:
         return bool(DEFAULT_HUMAN_LIKE_EXTRAS.get("start_emote_enabled", True))
     except Exception:
         return True
+
+
+def _is_lethal_emote_enabled() -> bool:
+    try:
+        from hshelm_operator.perception.config import _load_ui_config, DEFAULT_HUMAN_LIKE_EXTRAS
+
+        hl = (_load_ui_config() or {}).get("human_like")
+        if isinstance(hl, dict) and hl.get("lethal_emote_enabled") is not None:
+            return bool(hl.get("lethal_emote_enabled"))
+        return bool(DEFAULT_HUMAN_LIKE_EXTRAS.get("lethal_emote_enabled", False))
+    except Exception:
+        return False
+
+
+def _has_lethal_signal(snapshot) -> bool:
+    """Detect whether we currently have lethal (HearthPilot >=99.5%, Box >=99.5%, or open board lethal)."""
+    try:
+        if not uses_box_ai():
+            pilot_rate = decision_engine_win_rate()
+            if pilot_rate is not None and float(pilot_rate) >= 99.5:
+                return True
+        else:
+            box_rate = _read_box_dom_ai_win_rate()
+            if box_rate is None:
+                box_rate = _concede_last_rate
+            if box_rate is not None and float(box_rate) >= 99.5:
+                return True
+    except Exception:
+        pass
+    if snapshot is None:
+        return False
+    try:
+        oppo_hero = getattr(snapshot, "oppo_hero", None)
+        if oppo_hero is None:
+            return False
+        if getattr(oppo_hero, "immune", 0):
+            return False
+        oppo_ehp = int(getattr(oppo_hero, "max_health", 0) or 0) - int(getattr(oppo_hero, "damage", 0) or 0) + int(getattr(oppo_hero, "armor", 0) or 0)
+        if oppo_ehp <= 0:
+            return True
+        oppo_minions = getattr(snapshot, "oppo_minions", None) or ()
+        if any(getattr(m, "taunt", False) and not getattr(m, "stealth", False) for m in oppo_minions):
+            return False
+        ready_dmg = 0
+        for m in (getattr(snapshot, "my_minions", None) or ()):
+            if getattr(m, "can_attack", False) and not getattr(m, "cant_attack_heroes", False):
+                atk = max(0, int(getattr(m, "attack", 0) or 0))
+                mult = 2 if getattr(m, "windfury", 0) else 1
+                ready_dmg += atk * mult
+        my_hero = getattr(snapshot, "my_hero", None)
+        if my_hero is not None and not getattr(my_hero, "exhausted", 1) and not getattr(my_hero, "frozen", 0) and not getattr(my_hero, "cant_attack", 0):
+            ready_dmg += max(0, int(getattr(my_hero, "attack", 0) or 0))
+        return ready_dmg >= oppo_ehp
+    except Exception:
+        return False
+
+
+def _maybe_send_lethal_emote(snapshot=None, *, force_on_win: bool = False) -> bool:
+    """When enabled, send '打得不错' (Well Played) at most once per game on lethal."""
+    global _well_played_game_generation
+    if quitting_flag or shutdown_event.is_set():
+        return False
+    try:
+        rt = _get_humanization_runtime()
+        if not rt.config.enabled or not _is_lethal_emote_enabled():
+            return False
+        gen = getattr(log_state, "game_generation", None)
+        if gen is None or _well_played_game_generation == gen:
+            return False
+        if not force_on_win and not _has_lethal_signal(snapshot):
+            return False
+        _well_played_game_generation = gen
+        click.sys_print("[SYS] 活人感：斩杀对手，发送「打得不错」表情")
+        click.run_hearthstone_action(click.send_well_played_emote)
+        return True
+    except ActionCancelled:
+        raise
+    except Exception:
+        return False
 
 
 def _get_humanization_runtime():
@@ -1684,9 +1765,10 @@ def ChoosingCardAction():
                         break
                     time.sleep(0.35)
         else:
-            ocr_warmup = getattr(getattr(recommendation_reader, "backend", None), "warmup_async", None)
-            if callable(ocr_warmup):
-                ocr_warmup()
+            if not _box_dom_dom_only:
+                ocr_warmup = getattr(getattr(recommendation_reader, "backend", None), "warmup_async", None)
+                if callable(ocr_warmup):
+                    ocr_warmup()
             # 用统一的 _sleep_with_delay：推送"延时 Ns 后"启动浮窗进度条，
             # sleep 后再推"延时结束"清除，与换牌重试的进度表行为一致。
             _sleep_with_delay(delay, "换牌前识别")
@@ -1828,6 +1910,13 @@ def ChoosingCardAction():
                 time.sleep(0.3)
                 continue
             message = f"换牌推荐暂不可执行，继续重试：{result.diagnostics}"
+            if "hearthstone_not_foreground" in str(result.diagnostics or ""):
+                try:
+                    from hshelm_operator.viewport.get_screen import focus_hearthstone_if_present
+                    if focus_hearthstone_if_present():
+                        time.sleep(0.2)
+                except Exception:
+                    pass
             # 换牌面板已不在/阶段已变更时给出更明确提示，避免误以为卡死。
             diag = result.diagnostics
             if (diag == "recommendation_is_not_mulligan"
@@ -2555,10 +2644,33 @@ def click_post_game_start():
 def start_button_present() -> bool:
     """结算界面的「开始」按钮是否已经出现（出现即收尾完成）。
 
-    先读用户校准的框；读不到时再用固定兜底区域读一次（框被拖小/拖偏也能认出）。
-    OCR 不可用/异常一律返回 False：检测不到就继续点左上角待命点，绝不提前
-    跑掉（宁可多等一会儿，也不能在结算界面上空点着回到主界面）。
+    1. 优先用 battle_entry 毫秒级纯像素识别（deck_select 标题 / 开始按钮），
+       避免在盒子 DOM 或 HearthPilot 模式下首局打完结算瞬间触发 35-45s PaddleOCR 冷加载。
+    2. 像素未命中且 OCR 已经就绪（macOS Apple Vision 或已热启的 PaddleOCR / 纯盒子 OCR 模式）
+       时，再走校准框 + 兜底框 OCR 识别。
     """
+    if quitting_flag or shutdown_event.is_set():
+        return False
+    try:
+        from hshelm_operator.actuator import battle_entry
+
+        frame, _ = battle_entry.capture_client_frame()
+        if frame is not None:
+            ui = battle_entry.identify(frame)
+            deck_title_ok = bool((ui.get("deck_title") or {}).get("visible"))
+            start_ok = bool((ui.get("start") or {}).get("visible"))
+            slots_found = int((ui.get("deck") or {}).get("slots_found") or 0)
+            if start_ok or (deck_title_ok and slots_found >= battle_entry.DECK_MIN_SLOTS_FOUND):
+                return True
+    except Exception:
+        pass
+    # Windows 非 OCR 模式（盒子 DOM / HearthPilot）下，若 PaddleOCR 尚未加载，
+    # 不在此处同步冷启动 35-45s 卡死结算退出；等待像素识别命中即可。
+    if (
+        (_box_dom_dom_only or not uses_box_ai())
+        and _fsm_ocr_probes.ocr_backend_is_cold_paddle(sys.modules[__name__])
+    ):
+        return False
     for box in (_post_game_start_box(), _POST_GAME_START_FALLBACK_ROI):
         if quitting_flag or shutdown_event.is_set():
             return False
@@ -2939,6 +3051,13 @@ def _handle_automation_flow_result(result, choice_panel_open=False) -> None:
             message = (
                 "当前推荐暂不可执行，继续重试："
                 f"{result.diagnostics}")
+            if "hearthstone_not_foreground" in str(result.diagnostics or ""):
+                try:
+                    from hshelm_operator.viewport.get_screen import focus_hearthstone_if_present
+                    if focus_hearthstone_if_present():
+                        time.sleep(0.2)
+                except Exception:
+                    pass
         _report_automation_diagnostic(
             f"retry:{result.diagnostics}", message)
     elif result.status == FlowStepStatus.OBSERVE:
@@ -3100,6 +3219,7 @@ def _run_automatic_battle_step_with_snapshot(snapshot):
     if recommendation_flow is None:
         return run_manual_battle_step()
 
+    _maybe_send_lethal_emote(snapshot)
     result = recommendation_flow.run_player_turn_step()
     _handle_automation_flow_result(result)
     if is_box_mode:
@@ -3130,6 +3250,8 @@ def Battling():
                 if won_game:
                     win_count += 1
                     info_print("你赢得了这场对战")
+                    if getattr(log_state, "is_my_turn", False):
+                        _maybe_send_lethal_emote(None, force_on_win=True)
                 else:
                     info_print("你输了")
                 try:
@@ -3315,10 +3437,35 @@ def MainMenuAction():
 
     from hshelm_operator.actuator import battle_entry
 
+    entered_game_via_log = False
+    last_log_probe = [0.0]
+
+    def _should_abort_main_menu() -> bool:
+        nonlocal entered_game_via_log
+        if quitting_flag or stop_after_current_game:
+            return True
+        now = time.monotonic()
+        if now - last_log_probe[0] >= 1.0:
+            last_log_probe[0] = now
+            try:
+                update_log_state()
+                if log_state.game_entity_id != 0 and not log_state.is_end:
+                    entered_game_via_log = True
+                    return True
+            except Exception:
+                pass
+        return False
+
     result = battle_entry.enter_battle(
         click_start=False,
-        should_abort=lambda: bool(quitting_flag or stop_after_current_game),
+        should_abort=_should_abort_main_menu,
         logger=lambda text: sys_print(f"[SYS] {text}"))
+    if entered_game_via_log:
+        if log_state.game_num_turns_in_play > 0:
+            info_print("[SYS] 主界面等待期间检测到 Power.log 已进入对局，立即接管战斗。")
+            return FSM_BATTLING
+        info_print("[SYS] 主界面等待期间检测到 Power.log 已进入换牌阶段，立即接管换牌。")
+        return FSM_CHOOSING_CARD
     if result.get("ok"):
         _start_milestone("已点「传统对战」并认出选套牌界面")
         return FSM_CHOOSING_HERO
@@ -3478,9 +3625,16 @@ def _initial_fsm_state():
             return FSM_BATTLING
         _start_milestone("初始状态=换牌（Power.log）")
         return FSM_CHOOSING_CARD
-    if _try_click_offline_reconnect():
-        time.sleep(3.5)
     state = get_screen.get_state()
+    # 若像素已明确识别出主菜单/选套牌/匹配界面，说明当前没有被离线/更新弹窗遮挡，
+    # 直接跳过会触发 Windows PaddleOCR 40~54s 冷启动的弹窗 OCR 扫描，让「开始挂机」秒级响应。
+    if state in (FSM_MAIN_MENU, FSM_CHOOSING_HERO, FSM_MATCHING):
+        _start_milestone(f"初始状态={state}（屏幕识别）")
+        return state
+    if not _fsm_ocr_probes.ocr_backend_is_cold_paddle(sys.modules[__name__]):
+        if _try_click_offline_reconnect():
+            time.sleep(3.5)
+            state = get_screen.get_state()
     if state == FSM_BATTLING:
         # Power.log 已确认当前不在对局中（上一局 COMPLETE 或尚未开局）：
         # get_screen 兜底返回 Battling 说明当前被离线重连弹窗/活动公告/结算画面遮挡，

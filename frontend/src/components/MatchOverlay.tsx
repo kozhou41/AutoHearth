@@ -22,14 +22,21 @@ function MatchPanel({ data }: { data: OverlayData }) {
   const panel = useRef<HTMLElement>(null);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState('');
-  const { dark, automatic, phase, turn, deck, plan, operations, events } = data;
+  const { dark, automatic, compact, standby, statusHint, phase, turn, deck, plan, operations, events } = data;
 
   useEffect(() => {
     setStopping(false);
     setError('');
   }, [data.id, automatic]);
   const [first, ...next] = plan.steps;
-  const rawAdvice = first || plan.mulliganSummary || (phase === '对手回合' ? '等待对手操作' : '等待推荐…');
+  const fallbackAdvice = standby
+    ? statusHint || '备战中，等待进入对局…'
+    : phase === '对手回合'
+      ? (automatic ? '等待对手操作，我方回合自动接管' : '等待对手操作，轮到我方自动更新推荐')
+      : phase === '起手换牌'
+        ? '正在分析起手手牌并准备换牌…'
+        : '等待推荐…';
+  const rawAdvice = first || plan.mulliganSummary || fallbackAdvice;
   // Respect explicit newlines; also split structured "保留 [...] ｜ 替换 [...]" lines cleanly.
   const adviceLines = rawAdvice
     .split(/\r?\n/)
@@ -43,13 +50,13 @@ function MatchPanel({ data }: { data: OverlayData }) {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     const measure = () => {
       const rect = element.querySelector('button')?.getBoundingClientRect();
-      window.hsDesktop?.overlayLayout?.(element.offsetHeight, rect?.toJSON() ?? null);
+      window.hsDesktop?.overlayLayout?.(element.offsetHeight, rect?.toJSON() ?? null, window.innerWidth);
     };
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     measure();
     return () => observer.disconnect();
-  }, [dark, automatic, stopping, error]);
+  }, [dark, automatic, compact, stopping, error]);
 
   async function stop() {
     if (stopping) return;
@@ -72,7 +79,7 @@ function MatchPanel({ data }: { data: OverlayData }) {
 
   return (
     <ConfigProvider theme={{ algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm }}>
-      <aside className="match-hud" ref={panel}>
+      <aside className="match-hud" data-compact={compact || undefined} ref={panel}>
         <header>
           <img src="./logo.png" width="18" height="18" alt="" />
           <strong>炉石星舵</strong>
@@ -91,17 +98,19 @@ function MatchPanel({ data }: { data: OverlayData }) {
         </div>
         <section>
           <h2>
-            <Sparkle weight="fill" size={14} />推荐
-            <small>胜率 <b>{plan.winProb == null ? '—' : plan.winProb.toFixed(1) + '%'}</b></small>
+            <Sparkle weight="fill" size={14} />{standby ? '当前状态' : '推荐'}
+            {!standby && (
+              <small>胜率 <b>{plan.winProb == null ? '—' : plan.winProb.toFixed(1) + '%'}</b></small>
+            )}
           </h2>
           <div className="hud-advice">
             <strong className={isLongAdvice ? 'long' : ''}>
               {adviceLines.join('\n')}
             </strong>
-            {next.length > 0 && <div className="hud-next"><span>后续</span>{next.slice(0, 3).join(' → ')}</div>}
+            {!compact && !standby && next.length > 0 && <div className="hud-next"><span>后续</span>{next.slice(0, 3).join(' → ')}</div>}
           </div>
         </section>
-        {automatic && (
+        {automatic && !compact && !standby && (
           <section>
             <h2><TerminalWindow size={14} />操作日志</h2>
             {operations.map(({ time, action, result }, index) => (
@@ -112,13 +121,15 @@ function MatchPanel({ data }: { data: OverlayData }) {
             {!operations.length && <div className="hud-empty">等待首次操作</div>}
           </section>
         )}
-        <section>
-          <h2><FileText size={14} />对局日志</h2>
-          {events.map(({ time, text }, index) => (
-            <div key={index} className="hud-row"><time>{compactTime(time)}</time><span>{text}</span></div>
-          ))}
-          {!events.length && <div className="hud-empty">等待对局事件</div>}
-        </section>
+        {!compact && (!standby || events.length > 0) && (
+          <section>
+            <h2><FileText size={14} />{standby ? '备战动态' : '对局日志'}</h2>
+            {events.map(({ time, text }, index) => (
+              <div key={index} className="hud-row"><time>{compactTime(time)}</time><span>{text}</span></div>
+            ))}
+            {!events.length && <div className="hud-empty">等待对局事件</div>}
+          </section>
+        )}
       </aside>
     </ConfigProvider>
   );

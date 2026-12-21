@@ -21,6 +21,22 @@ class OcrUnavailableError(RuntimeError):
     pass
 
 
+_SHARED_OCR_LOCK = threading.Lock()
+_SHARED_OCR_ADAPTER: "PaddleOcrAdapter | None" = None
+
+
+def get_shared_ocr_adapter() -> "PaddleOcrAdapter":
+    """Return a process-wide shared PaddleOcrAdapter so ROI calibration and FSM never load duplicate models."""
+    global _SHARED_OCR_ADAPTER
+    adapter = _SHARED_OCR_ADAPTER
+    if adapter is not None:
+        return adapter
+    with _SHARED_OCR_LOCK:
+        if _SHARED_OCR_ADAPTER is None:
+            _SHARED_OCR_ADAPTER = PaddleOcrAdapter()
+        return _SHARED_OCR_ADAPTER
+
+
 def _recommended_threads() -> int:
     """按机器实际情况推荐 OpenMP/MKL 线程数。
 
@@ -165,6 +181,17 @@ class PaddleOcrAdapter:
                     else:
                         sys.modules.pop("click", None)
             return self
+
+    def is_ready(self) -> bool:
+        """Non-blocking check: True when Apple Vision is active or PaddleOCR engine is loaded."""
+        return bool(self._use_apple_vision or self.engine is not None)
+
+    def is_warming_up(self) -> bool:
+        """Non-blocking check: True while background warmup thread is still loading PaddleOCR."""
+        if self._use_apple_vision or self.engine is not None:
+            return False
+        t = self._warmup_thread
+        return bool(t is not None and t.is_alive())
 
     def warmup_async(self) -> bool:
         """Start loading PaddleOCR in a background thread so Turn 1/2 never stalls ~35-44s."""

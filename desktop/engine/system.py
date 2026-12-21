@@ -373,7 +373,7 @@ def _win_window_process_name(hwnd: int) -> str:
     return ""
 
 
-def game_window_bounds() -> Optional[dict[str, int]]:
+def game_window_bounds() -> Optional[dict[str, Any]]:
     try:
         if sys.platform == "darwin":
             from hshelm_operator.core.adapters.platform import macos
@@ -405,7 +405,14 @@ def game_window_bounds() -> Optional[dict[str, int]]:
                 x, y = win32gui.ClientToScreen(hwnd, (0, 0))
                 _, _, w, h = win32gui.GetClientRect(hwnd)
                 if w > 0 and h > 0:
-                    return dict(x=int(x), y=int(y), width=int(w), height=int(h))
+                    bounds: dict[str, Any] = dict(x=int(x), y=int(y), width=int(w), height=int(h))
+                    try:
+                        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+                        if right > left and bottom > top:
+                            bounds["frame"] = dict(x=left, y=top, width=right - left, height=bottom - top)
+                    except Exception:
+                        pass
+                    return bounds
     except Exception:
         return None
     return None
@@ -460,6 +467,18 @@ def status_snapshot() -> dict[str, Any]:
     if advisor is not None:
         active_match = match is not None
         time_begin = match["started"] if match else 0
+    state_label = (
+        state.STATE_LABELS.get(fsm_state, fsm_state or "运行中")
+        if running
+        else ("启动中…" if starting else ("定时待命" if phase == "waiting" else "待机"))
+    )
+    if match is None and (running or starting or advisor is not None):
+        match = {
+            "id": f"standby:{fsm_state or ('starting' if starting else 'advising' if advisor is not None else 'idle')}",
+            "standby": True,
+            "fsm_state": fsm_state,
+            "state_label": state_label,
+        }
     elapsed = max(0, int(time.time() - time_begin)) if (active_match and time_begin > 0) else 0
     win_rate = round(wins * 100.0 / games, 1) if games else 0.0
     strategy_key = cfg_mod.strategy_setting()
@@ -491,11 +510,7 @@ def status_snapshot() -> dict[str, Any]:
         "stopped_by": stopped_by,
         "stop_after_game": stop_after,
         "state": fsm_state,
-        "state_label": (
-            state.STATE_LABELS.get(fsm_state, fsm_state or "运行中")
-            if running
-            else ("启动中…" if starting else ("定时待命" if phase == "waiting" else "待机"))
-        ),
+        "state_label": state_label,
         "in_game": active_match,
         "advising": advisor is not None,
         "match": {**match, "window": game_window_bounds()} if match else None,

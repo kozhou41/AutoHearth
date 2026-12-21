@@ -454,8 +454,8 @@ def serve_stdio() -> int:
             if not isinstance(req, dict):
                 continue
             path = str(req.get("path") or "")
-            if path in ("/api/cancel", "/api/serve/stop"):
-                # Priority lane so emergency stop NEVER queues behind slow calls
+            if path in ("/api/stop", "/api/cancel", "/api/serve/stop"):
+                # Priority lane so stop / emergency stop NEVER queues behind slow calls
                 threading.Thread(target=_handle_one, args=(req,), name="hs-rpc-priority", daemon=True).start()
             else:
                 pool.submit(_handle_one, req)

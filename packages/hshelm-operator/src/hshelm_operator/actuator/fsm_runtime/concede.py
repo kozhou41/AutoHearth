@@ -157,6 +157,18 @@ def read_ai_win_rate(fsm):
         return rate
     if not fsm._box_dom_ocr_fallback:
         return None
+    # Windows 盒子 DOM 模式下若 PaddleOCR 尚未冷启动加载，跳过胜率 OCR 兜底，
+    # 避免因为某帧 DOM 未返回胜率而同步卡死当前出牌回合 35-45s 导致烧绳。
+    if (
+        getattr(fsm, "_box_dom_dom_only", False)
+        and getattr(fsm, "_box_dom_dom_reader", None) is not None
+    ):
+        try:
+            from hshelm_operator.actuator.fsm_runtime import ocr_probes
+            if ocr_probes.ocr_backend_is_cold_paddle(fsm):
+                return None
+        except Exception:
+            pass
     for index, box in enumerate(fsm._ai_win_rate_regions()):
         img = fsm._grab_region(box, fsm._AI_WIN_RATE_SCALE)
         if img is None:

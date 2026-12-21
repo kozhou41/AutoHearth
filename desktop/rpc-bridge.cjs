@@ -110,6 +110,17 @@ class RpcBridge {
         }
       };
 
+      if (child.stdin) {
+        child.stdin.on('error', (err) => {
+          this.ready = false;
+          const code = err && err.code ? err.code : '';
+          if (code === 'EPIPE' || code === 'ERR_STREAM_WRITE_AFTER_END' || code === 'ERR_STREAM_DESTROYED') {
+            return;
+          }
+          this.stderrBuf += `\n[rpc-bridge stdin error] ${err && err.message ? err.message : String(err)}`;
+        });
+      }
+
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', (chunk) => {
         this._stdoutRemainder += chunk;
@@ -176,7 +187,16 @@ class RpcBridge {
   }
 
   request({ method = 'GET', path = '/', query = null, body = null, timeoutMs = 12000 } = {}) {
-    if (!this.proc || !this.ready || !this.proc.stdin || this.proc.stdin.destroyed) {
+    const stdin = this.proc && this.proc.stdin;
+    if (
+      !this.proc ||
+      !this.ready ||
+      !stdin ||
+      stdin.destroyed ||
+      stdin.writableEnded ||
+      stdin.writableFinished ||
+      !stdin.writable
+    ) {
       return Promise.reject(new Error('桌面引擎尚未就绪'));
     }
     const id = this._nextId++;
@@ -190,18 +210,38 @@ class RpcBridge {
 
     return new Promise((resolve, reject) => {
       const effectiveTimeout = Number(timeoutMs) > 0 ? Number(timeoutMs) : 30000;
-      const timer = setTimeout(() => {
-        this._pending.delete(id);
-        reject(new Error('后端响应超时（可能已阻塞）'));
-      }, effectiveTimeout);
-
-      this._pending.set(id, { resolve, reject, timer });
-      try {
-        this.proc.stdin.write(frame + '\n', 'utf8');
-      } catch (err) {
+      let done = false;
+      const failOnce = (err) => {
+        if (done) return;
+        done = true;
         this._pending.delete(id);
         clearTimeout(timer);
         reject(err);
+      };
+      const timer = setTimeout(() => {
+        failOnce(new Error('后端响应超时（可能已阻塞）'));
+      }, effectiveTimeout);
+
+      this._pending.set(id, {
+        resolve: (val) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve(val);
+        },
+        reject: failOnce,
+        timer,
+      });
+      try {
+        stdin.write(frame + '\n', 'utf8', (err) => {
+          if (err) {
+            this.ready = false;
+            failOnce(new Error(`桌面引擎管道已关闭: ${err.message || err.code || 'write_failed'}`));
+          }
+        });
+      } catch (err) {
+        this.ready = false;
+        failOnce(err);
       }
     });
   }
@@ -232,8 +272,9 @@ class RpcBridge {
       }
     }
 
+    this.ready = false;
     try {
-      if (child && child.stdin && !child.stdin.destroyed) {
+      if (child && child.stdin && !child.stdin.destroyed && !child.stdin.writableEnded) {
         child.stdin.end();
       }
     } catch {

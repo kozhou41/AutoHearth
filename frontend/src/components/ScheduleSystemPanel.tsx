@@ -135,7 +135,10 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
       const note = res.redactions ? `（已自动脱敏 ${res.redactions} 处隐私字段）` : '';
       message.success(`${res.message || '已导出诊断日志 (.zip)'}${note}`);
       if (res.dir && window.hsDesktop?.openPath) {
-        void window.hsDesktop.openPath(res.dir);
+        const dir = res.dir;
+        void window.hsDesktop.openPath(dir).then((result) => {
+          if (!result.ok) message.warning(`诊断包已保存至 ${dir}。`);
+        }).catch(() => message.warning(`诊断包已保存至 ${dir}。`));
       }
     } catch (err) {
       message.error(err instanceof Error ? err.message : '导出诊断日志异常');
@@ -291,14 +294,7 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
           </Col>
         </Row>
 
-        <div style={{ marginTop: 18, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-          <Button
-            loading={exportingDiag}
-            icon={<Export size={16} />}
-            onClick={() => void handleExportDiagnostics()}
-          >
-            导出诊断日志 (.zip)
-          </Button>
+        <div style={{ marginTop: 18, display: 'flex', justifyContent: 'flex-end' }}>
           <Button
             type="primary"
             loading={savingSched}
@@ -310,6 +306,24 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
         </div>
       </div>
     </div>
+
+    <section className="hs-bezel" aria-labelledby="system-diagnostics-title">
+      <div className="hs-bezel-inner hs-system-diagnostics">
+        <div>
+          <Title id="system-diagnostics-title" level={5} style={{ margin: '0 0 4px' }}>
+            诊断日志
+          </Title>
+          <Text type="secondary">生成脱敏的 ZIP 文件，用于排查运行问题。</Text>
+        </div>
+        <Button
+          loading={exportingDiag}
+          icon={<Export size={16} />}
+          onClick={() => void handleExportDiagnostics()}
+        >
+          导出诊断日志 (.zip)
+        </Button>
+      </div>
+    </section>
 
     {supportsWinAdminPref && (
       <div className="hs-bezel">

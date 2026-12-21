@@ -393,8 +393,14 @@ def api_save_human_like(body: Optional[dict[str, Any]] = None) -> dict[str, Any]
             hl["minion_hover_enabled"] = bool(body.get("minion_hover_enabled", hl["minion_hover_enabled"]))
             hl["board_click_enabled"] = bool(body.get("board_click_enabled", hl.get("board_click_enabled", True)))
             hl["start_emote_enabled"] = bool(body.get("start_emote_enabled", hl.get("start_emote_enabled", True)))
+            hl["lethal_emote_enabled"] = bool(
+                body.get("lethal_emote_enabled", hl.get("lethal_emote_enabled", False))
+            )
             hl["think_hand_hover_enabled"] = bool(
                 body.get("think_hand_hover_enabled", hl.get("think_hand_hover_enabled", True))
+            )
+            hl["fakeout_enabled"] = bool(
+                body.get("fakeout_enabled", hl.get("fakeout_enabled", False))
             )
             hl["reset_mouse_to_corner"] = bool(
                 body.get("reset_mouse_to_corner", hl.get("reset_mouse_to_corner", False))

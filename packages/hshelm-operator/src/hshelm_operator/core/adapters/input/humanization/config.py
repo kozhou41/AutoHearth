@@ -83,9 +83,9 @@ class ClickConfig:
     drag_hover_max: float = 0.140
     pre_click_settle_min: float = 0.010
     pre_click_settle_max: float = 0.030
-    spell_fakeout_prob: float = 0.14
+    spell_fakeout_prob: float = 0.0
     spell_fakeout_max_pulls: int = 3
-    target_hesitate_prob: float = 0.18
+    target_hesitate_prob: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -247,6 +247,22 @@ class HumanizationConfig:
             if raw_dr > 1.0:
                 raw_dr /= 100.0
             clk = replace(clk, drag_ratio=max(0.0, min(1.0, raw_dr)))
+        if "fakeout_enabled" in data:
+            fakeout_on = _parse_bool(data.get("fakeout_enabled"), False)
+            raw_click = data.get("click") if isinstance(data.get("click"), Mapping) else {}
+            if not fakeout_on:
+                clk = replace(clk, spell_fakeout_prob=0.0, target_hesitate_prob=0.0)
+            else:
+                default_probs = {
+                    "fast": (0.04, 0.06),
+                    "balanced": (0.10, 0.12),
+                    "casual": (0.16, 0.20),
+                }.get(preset_name, (0.10, 0.12))
+                clk = replace(
+                    clk,
+                    spell_fakeout_prob=clk.spell_fakeout_prob if "spell_fakeout_prob" in raw_click else default_probs[0],
+                    target_hesitate_prob=clk.target_hesitate_prob if "target_hesitate_prob" in raw_click else default_probs[1],
+                )
 
         return cls(
             enabled=enabled,
@@ -430,8 +446,8 @@ PRESETS: dict[str, HumanizationConfig] = {
             drag_hover_max=0.100,
             pre_click_settle_min=0.006,
             pre_click_settle_max=0.018,
-            spell_fakeout_prob=0.04,
-            target_hesitate_prob=0.06,
+            spell_fakeout_prob=0.0,
+            target_hesitate_prob=0.0,
         ),
         pacing=PacingConfig(
             action_delay_min=0.15,
@@ -499,8 +515,8 @@ PRESETS: dict[str, HumanizationConfig] = {
             drag_ratio=0.60,
             drag_hover_min=0.080,
             drag_hover_max=0.180,
-            spell_fakeout_prob=0.22,
-            target_hesitate_prob=0.26,
+            spell_fakeout_prob=0.0,
+            target_hesitate_prob=0.0,
         ),
         pacing=PacingConfig(
             action_delay_min=0.45,

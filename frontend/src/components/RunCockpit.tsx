@@ -769,7 +769,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
   };
 
   const isRunning = Boolean(status?.running || status?.starting);
-  const isActiveMatch = Boolean(view);
+  const isActiveMatch = Boolean(view && !view.standby);
   const stageDisplayLabel = advising
     ? view?.phase || '等待对局'
     : isRunning
