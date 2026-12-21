@@ -155,7 +155,10 @@ def live_services_snapshot(cfg: dict[str, Any], hotkey_ok: bool) -> list[dict[st
     pilot_up = bool(cache["pilot_ready"])
 
     raw_log_root = str((cfg or {}).get("log_root") or "").strip()
-    logs_up = bool(raw_log_root and Path(raw_log_root).expanduser().is_dir())
+    try:
+        logs_up = bool(raw_log_root and Path(raw_log_root).expanduser().is_dir())
+    except OSError:
+        logs_up = False
 
     items: list[dict[str, Any]] = [
         {
@@ -537,6 +540,8 @@ def status_snapshot() -> dict[str, Any]:
         "theme_mode": cfg_mod.theme_mode_setting(),
         "training_running": training.training_is_busy_safe(),
         "active_inference_model": training.active_inference_model_brief(),
+        "enter_battle": dict(state.ENTER_STATE),
+        "restart_hs": state.restart_snapshot(),
     }
 
 

@@ -547,8 +547,13 @@ def detect_default_log_root() -> str:
             candidates.append(str(Path(local_app) / "Blizzard" / "Hearthstone" / "Logs"))
         candidates.extend([default_root, r"D:\Hearthstone\Logs"])
     for cand in candidates:
-        if cand and Path(cand).is_dir():
-            return cand
+        if not cand:
+            continue
+        try:
+            if Path(cand).is_dir():
+                return cand
+        except OSError:
+            continue
     return cfg_root or default_root
 
 
@@ -599,9 +604,9 @@ def detect_local_battletag(log_root: str) -> str:
     if not log_root:
         return ""
     root_path = Path(log_root)
-    if not root_path.is_dir():
-        return ""
     try:
+        if not root_path.is_dir():
+            return ""
         log_dirs = sorted(
             (p for p in root_path.glob("Hearthstone_*") if p.is_dir()),
             key=lambda p: p.stat().st_mtime,

@@ -275,6 +275,17 @@ _START_MILESTONES = set()
 _START_LOG_LIMIT = 30.0
 
 
+def _sleep_interruptible(seconds: float) -> None:
+    """Sleep up to `seconds`, waking immediately when immediate stop is requested."""
+    if quitting_flag or shutdown_event.is_set():
+        sys.exit(0)
+    delay = max(0.0, float(seconds))
+    if delay <= 0.0:
+        return
+    if shutdown_event.wait(timeout=delay) or quitting_flag:
+        sys.exit(0)
+
+
 def _start_milestone(label: str) -> None:
     """记录并打印一条启动阶段耗时（同一阶段本轮只打一次）。"""
     if _START_T0 is None or label in _START_MILESTONES:
@@ -576,6 +587,11 @@ def initialize_recommendation_automation():
             _box_dom_dom_only = settings["dom_only"]
             _box_dom_dom_reader = active_reader
             _box_dom_mulligan_reader = active_mulligan_reader
+        # 盒子 DOM/OCR 模式下利用匹配与 18s 换牌等待窗口在后台预热 PaddleOCR，
+        # 避免首局第 1/2 回合查「结束回合」按钮时同步冷加载卡死 35-44s 导致烧绳。
+        ocr_warmup = getattr(getattr(recommendation_reader, "backend", None), "warmup_async", None)
+        if callable(ocr_warmup):
+            ocr_warmup()
     else:
         engine = get_decision_engine(strategy)
         engine.reset_game()
@@ -1578,7 +1594,7 @@ def MatchingAction():
         if quitting_flag or (stop_after_current_game and game_count > 0):
             sys.exit(0)
 
-        time.sleep(STATE_CHECK_INTERVAL+random.random()+random.random()+random.random())
+        _sleep_interruptible(STATE_CHECK_INTERVAL+random.random()+random.random()+random.random())
 
         ok = update_log_state()
         if ok:
@@ -1668,6 +1684,9 @@ def ChoosingCardAction():
                         break
                     time.sleep(0.35)
         else:
+            ocr_warmup = getattr(getattr(recommendation_reader, "backend", None), "warmup_async", None)
+            if callable(ocr_warmup):
+                ocr_warmup()
             # 用统一的 _sleep_with_delay：推送"延时 Ns 后"启动浮窗进度条，
             # sleep 后再推"延时结束"清除，与换牌重试的进度表行为一致。
             _sleep_with_delay(delay, "换牌前识别")
@@ -1923,12 +1942,17 @@ def _sleep_with_delay(seconds: float, desc: str) -> None:
         manual_controller.output(f"[SYS] {desc}：延时 {seconds:.0f}s 后……")
     except Exception:
         pass
-    if seconds > 0:
-        time.sleep(seconds)
+    interrupted = False
     try:
-        manual_controller.output("[SYS] 延时结束")
-    except Exception:
-        pass
+        if seconds > 0:
+            interrupted = bool(shutdown_event.wait(timeout=seconds) or quitting_flag)
+    finally:
+        try:
+            manual_controller.output("[SYS] 延时结束")
+        except Exception:
+            pass
+    if interrupted:
+        sys.exit(0)
 
 
 # ---------------------------------------------------------------- 炉石存活检测
@@ -2536,6 +2560,8 @@ def start_button_present() -> bool:
     跑掉（宁可多等一会儿，也不能在结算界面上空点着回到主界面）。
     """
     for box in (_post_game_start_box(), _POST_GAME_START_FALLBACK_ROI):
+        if quitting_flag or shutdown_event.is_set():
+            return False
         lines = _ocr_lines(box, _POST_GAME_OCR_SCALE, "start")
         if lines is None:
             continue
@@ -3116,7 +3142,7 @@ def Battling():
             if next_state == FSM_ERROR:
                 return next_state
             _maybe_guard_memory()
-            time.sleep(0.2 if getattr(recommendation_flow, "box_ai", True) else 0.06)
+            _sleep_interruptible(0.2 if getattr(recommendation_flow, "box_ai", True) else 0.06)
     finally:
         click.set_in_battle(False)
 
@@ -3207,18 +3233,23 @@ def QuittingBattle():
     # 对局结束的安全点：记一行内存读数（必要时重建 OCR 引擎回收内存，见 R18F）。
     _note_memory_at_game_end()
 
-    time.sleep(5)
+    _sleep_interruptible(5)
 
     cycle = 0
     while True:
-        if quitting_flag or (stop_after_current_game and game_count > 0):
+        if quitting_flag or shutdown_event.is_set() or (stop_after_current_game and game_count > 0):
             sys.exit(0)
 
         state = get_screen.get_state()
         if state in [FSM_CHOOSING_HERO, FSM_LEAVE_HS]:
             return state
 
+        if quitting_flag or shutdown_event.is_set():
+            sys.exit(0)
+
         if start_button_present():
+            if quitting_flag or shutdown_event.is_set():
+                sys.exit(0)
             info_print("检测到结算界面「开始」按钮：点掉它，回到选卡组界面。")
             # 只点「开始」按钮正中心（坐标可以在校准窗口里拖）；段位留到
             # 选卡组界面再读，这里不做任何停止/投降判断。
@@ -3226,9 +3257,15 @@ def QuittingBattle():
             info_print("结算界面已出现「开始」按钮，收尾完成。")
             return FSM_CHOOSING_HERO
 
+        if quitting_flag or shutdown_event.is_set():
+            sys.exit(0)
+
         if _try_click_offline_reconnect():
-            time.sleep(2.5)
+            _sleep_interruptible(2.5)
             continue
+
+        if quitting_flag or shutdown_event.is_set():
+            sys.exit(0)
 
         click_post_game_point()
         cycle += 1
@@ -3240,20 +3277,20 @@ def QuittingBattle():
             return FSM_ERROR
 
         _maybe_guard_memory()
-        time.sleep(_POST_GAME_CLICK_WAIT + random.random())
+        _sleep_interruptible(_POST_GAME_CLICK_WAIT + random.random())
 
 
 def GoBackHSAction():
     global FSM_state
 
     print_out()
-    time.sleep(3)
+    _sleep_interruptible(3)
 
     while not get_screen.test_hs_available():
-        if quitting_flag or stop_after_current_game:
+        if quitting_flag or shutdown_event.is_set() or stop_after_current_game:
             sys.exit(0)
         click.enter_HS()
-        time.sleep(10)
+        _sleep_interruptible(10)
 
     # 有时候炉石进程会直接重写Power.log, 这时应该重新创建文件操作句柄
     init()
@@ -3369,7 +3406,7 @@ def HandleErrorAction():
         return FSM_LEAVE_HS
     if _try_click_offline_reconnect():
         _ERROR_RECOVERY_STREAK = 0
-        time.sleep(3.5)
+        _sleep_interruptible(3.5)
     else:
         _ERROR_RECOVERY_STREAK += 1
         manual_controller.output("状态暂不可确认，等待后重新检测。")
@@ -3381,7 +3418,7 @@ def HandleErrorAction():
             _ERROR_RECOVERY_STREAK = 0
             return FSM_MAIN_MENU
     _maybe_guard_memory()
-    time.sleep(STATE_CHECK_INTERVAL)
+    _sleep_interruptible(STATE_CHECK_INTERVAL)
     try:
         update_log_state()
     except Exception:

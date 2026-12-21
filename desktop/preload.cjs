@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 const themeArg = (process.argv || []).find((a) => a.startsWith('--hs-theme-mode='));
 const initialThemeMode = themeArg ? themeArg.slice('--hs-theme-mode='.length) : '';
 const softwareRenderActive = (process.argv || []).includes('--hs-software-render=1');
+const initialAlwaysRunAsAdmin = (process.argv || []).includes('--hs-always-admin=1');
 
 const isOverlay = process.argv.includes('--hs-match-overlay');
 contextBridge.exposeInMainWorld('hsDesktop', isOverlay ? {
@@ -22,6 +23,7 @@ contextBridge.exposeInMainWorld('hsDesktop', isOverlay ? {
   updateOverlay: (data) => ipcRenderer.send('hs:match-update', data),
   platform: process.platform,
   softwareRenderActive,
+  initialAlwaysRunAsAdmin,
   initialThemeMode: ['light', 'dark', 'system'].includes(initialThemeMode)
     ? initialThemeMode
     : null,
@@ -30,6 +32,14 @@ contextBridge.exposeInMainWorld('hsDesktop', isOverlay ? {
   },
   saveThemeMode: (mode, isDark) => {
     ipcRenderer.send('hs:save-theme-mode', String(mode || 'dark'), Boolean(isDark));
+  },
+  getUiPreferences: () => ipcRenderer.invoke('hs:get-ui-preferences'),
+  setAlwaysRunAsAdmin: (enabled) =>
+    ipcRenderer.invoke('hs:set-always-run-as-admin', Boolean(enabled)),
+  onUiPreferencesChanged: (callback) => {
+    const handler = (_event, prefs) => callback(prefs);
+    ipcRenderer.on('hs:ui-preferences-changed', handler);
+    return () => ipcRenderer.removeListener('hs:ui-preferences-changed', handler);
   },
   rpcInvoke: (req) => ipcRenderer.invoke('hs:rpc', req),
   getPathForFile: (file) => {

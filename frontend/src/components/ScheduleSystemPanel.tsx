@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, App as AntdApp, Button, Col, DatePicker, Row, Select, Space, Typography } from 'antd';
+import { Alert, App as AntdApp, Button, Col, DatePicker, Row, Select, Space, Switch, Tag, Typography } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
-import { CalendarCheck, Export, Trash } from '@phosphor-icons/react';
+import { CalendarCheck, Export, ShieldCheck, Trash } from '@phosphor-icons/react';
 import { api, detectHostPlatform } from '../api';
 import { inferDeckClass, type StatusSnapshot } from '../types';
 
@@ -18,17 +18,46 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
 }) => {
   const { message } = AntdApp.useApp();
   const isWin = detectHostPlatform() === 'win32';
+  const supportsWinAdminPref =
+    isWin && typeof window !== 'undefined' && Boolean(window.hsDesktop?.setAlwaysRunAsAdmin);
 
   const [schedStart, setSchedStart] = useState<Dayjs | null>(() => dayjs().add(15, 'minute'));
   const [schedEnd, setSchedEnd] = useState<Dayjs | null>(() => dayjs().add(3, 'hour'));
   const [schedDeck, setSchedDeck] = useState<string>(status?.strategy?.key || '');
   const [savingSched, setSavingSched] = useState(false);
   const [exportingDiag, setExportingDiag] = useState(false);
+  const [alwaysRunAsAdmin, setAlwaysRunAsAdmin] = useState<boolean>(() =>
+    Boolean(typeof window !== 'undefined' && window.hsDesktop?.initialAlwaysRunAsAdmin)
+  );
+  const [savingAdminPref, setSavingAdminPref] = useState(false);
+  const [relaunchingAdmin, setRelaunchingAdmin] = useState(false);
 
   const savedStrategy = status?.strategy?.key;
   useEffect(() => {
     if (savedStrategy) setSchedDeck((current) => current || savedStrategy);
   }, [savedStrategy]);
+
+  useEffect(() => {
+    if (!supportsWinAdminPref) return;
+    let cancelled = false;
+    void window.hsDesktop
+      ?.getUiPreferences?.()
+      .then((res) => {
+        if (!cancelled && res?.ok && typeof res.alwaysRunAsAdmin === 'boolean') {
+          setAlwaysRunAsAdmin(res.alwaysRunAsAdmin);
+        }
+      })
+      .catch(() => {});
+    const unsub = window.hsDesktop?.onUiPreferencesChanged?.((prefs) => {
+      if (typeof prefs?.alwaysRunAsAdmin === 'boolean') {
+        setAlwaysRunAsAdmin(prefs.alwaysRunAsAdmin);
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
+  }, [supportsWinAdminPref]);
 
   const strategyOptions = status?.strategy_options || [];
 
@@ -116,7 +145,43 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
   };
 
 
+  const handleToggleAlwaysRunAsAdmin = async (checked: boolean) => {
+    if (!window.hsDesktop?.setAlwaysRunAsAdmin) return;
+    setSavingAdminPref(true);
+    try {
+      const res = await window.hsDesktop.setAlwaysRunAsAdmin(checked);
+      if (res?.ok) {
+        setAlwaysRunAsAdmin(res.alwaysRunAsAdmin);
+        message.success(
+          res.alwaysRunAsAdmin
+            ? status?.is_admin
+              ? '已开启「始终以管理员身份启动」'
+              : '已开启「始终以管理员身份启动」，下次启动将自动请求提权'
+            : '已关闭「始终以管理员身份启动」，下次将以标准权限启动'
+        );
+      }
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '保存启动权限设置失败');
+    } finally {
+      setSavingAdminPref(false);
+    }
+  };
+
+  const handleRelaunchAsAdminNow = async () => {
+    if (!window.hsDesktop?.relaunchAsAdmin) return;
+    setRelaunchingAdmin(true);
+    try {
+      const res = await window.hsDesktop.relaunchAsAdmin();
+      if (!res.ok && res.error) {
+        message.warning(res.error);
+      }
+    } finally {
+      setRelaunchingAdmin(false);
+    }
+  };
+
   return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
     <div className="hs-bezel">
       <div className="hs-bezel-inner">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
@@ -244,6 +309,62 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
           </Button>
         </div>
       </div>
+    </div>
+
+    {supportsWinAdminPref && (
+      <div className="hs-bezel">
+        <div className="hs-bezel-inner">
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 14,
+            }}
+          >
+            <div style={{ flex: 1, minWidth: 260 }}>
+              <div className="hs-eyebrow">
+                <ShieldCheck size={14} weight="bold" />
+                <span>Windows 启动与权限偏好</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4, flexWrap: 'wrap' }}>
+                <Title level={5} style={{ margin: 0 }}>
+                  始终以管理员身份启动
+                </Title>
+                <Tag
+                  bordered={false}
+                  color={status?.is_admin ? 'success' : 'default'}
+                  style={{ margin: 0, borderRadius: 6 }}
+                >
+                  {status?.is_admin ? '当前：管理员权限' : '当前：标准权限'}
+                </Tag>
+              </div>
+              <Text type="secondary" style={{ display: 'block', marginTop: 6, fontSize: 12.5 }}>
+                开启后每次启动客户端将自动请求管理员权限（UAC），适合经常使用炉石盒子或以管理员模式运行《炉石传说》的场景；若启动时取消授权，仍会以标准权限正常打开界面。
+              </Text>
+            </div>
+            <Space size={12} align="center">
+              {status?.is_admin === false && window.hsDesktop?.relaunchAsAdmin && (
+                <Button
+                  size="small"
+                  loading={relaunchingAdmin}
+                  onClick={() => void handleRelaunchAsAdminNow()}
+                >
+                  立即以管理员重启
+                </Button>
+              )}
+              <Switch
+                aria-label="始终以管理员身份启动"
+                checked={alwaysRunAsAdmin}
+                loading={savingAdminPref}
+                onChange={(checked) => void handleToggleAlwaysRunAsAdmin(checked)}
+              />
+            </Space>
+          </div>
+        </div>
+      </div>
+    )}
     </div>
   );
 };

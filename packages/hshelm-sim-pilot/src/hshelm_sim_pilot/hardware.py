@@ -13,13 +13,26 @@ from typing import Any
 
 from .paths import resolve_dotnet_cli
 
+class _InflightTorchProbe:
+    """Singleflight coordination token for concurrent subprocess PyTorch probes."""
+
+    def __init__(self, epoch: int) -> None:
+        self.epoch = epoch
+        self.done = threading.Event()
+        self.result: dict[str, Any] = {}
+
+
 _TORCH_PROBE_LOCK = threading.Lock()
 _TORCH_PROBE_CACHE: dict[str, dict[str, Any]] = {}
+_TORCH_PROBE_INFLIGHT: dict[str, _InflightTorchProbe] = {}
+_TORCH_PROBE_EPOCH: int = 0
 
 
 def invalidate_torch_probe_cache() -> None:
     """Clear cached subprocess torch/CUDA probe results (e.g. after CUDA upgrade)."""
+    global _TORCH_PROBE_EPOCH
     with _TORCH_PROBE_LOCK:
+        _TORCH_PROBE_EPOCH += 1
         _TORCH_PROBE_CACHE.clear()
 
 
@@ -30,17 +43,30 @@ def probe_torch_runtime_subprocess(
 ) -> dict[str, Any]:
     """Probe PyTorch / CUDA / MPS / bf16 in a short-lived subprocess and cache the result.
 
-    Avoids initializing a permanent ~600-800 MB CUDA driver context inside the
-    long-running desktop control backend process (actual GPU inference runs in
-    the dedicated advisor / training worker subprocess).
+    Concurrent callers targeting the same Python interpreter coalesce onto a single
+    in-flight subprocess (singleflight) instead of spawning duplicate `import torch`
+    processes during initial page load.
     """
     exe = str(py_exe or sys.executable)
-    if not force:
-        with _TORCH_PROBE_LOCK:
+    waiter: _InflightTorchProbe | None = None
+    with _TORCH_PROBE_LOCK:
+        if not force:
             cached = _TORCH_PROBE_CACHE.get(exe)
             if cached is not None:
                 return dict(cached)
+            waiter = _TORCH_PROBE_INFLIGHT.get(exe)
+        if waiter is None:
+            inflight = _InflightTorchProbe(_TORCH_PROBE_EPOCH)
+            if force or exe not in _TORCH_PROBE_INFLIGHT:
+                _TORCH_PROBE_INFLIGHT[exe] = inflight
+        else:
+            inflight = None
 
+    if waiter is not None:
+        waiter.done.wait()
+        return dict(waiter.result)
+
+    assert inflight is not None
     result: dict[str, Any] = {
         "torch_ok": False,
         "torch_version": "",
@@ -86,32 +112,38 @@ def probe_torch_runtime_subprocess(
         "print(json.dumps(out))\n"
     )
     try:
-        kwargs: dict[str, Any] = {}
-        if hasattr(subprocess, "CREATE_NO_WINDOW"):
-            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        proc = subprocess.run(
-            [exe, "-c", code],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=15,
-            **kwargs,
-        )
-        if proc.returncode == 0:
-            for line in reversed((proc.stdout or "").splitlines()):
-                line = line.strip()
-                if line.startswith("{") and line.endswith("}"):
-                    parsed = json.loads(line)
-                    if isinstance(parsed, dict):
-                        result.update(parsed)
-                        break
-    except Exception:
-        pass
-
-    with _TORCH_PROBE_LOCK:
-        _TORCH_PROBE_CACHE[exe] = dict(result)
-    return result
+        try:
+            kwargs: dict[str, Any] = {}
+            if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            proc = subprocess.run(
+                [exe, "-c", code],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+                **kwargs,
+            )
+            if proc.returncode == 0:
+                for line in reversed((proc.stdout or "").splitlines()):
+                    line = line.strip()
+                    if line.startswith("{") and line.endswith("}"):
+                        parsed = json.loads(line)
+                        if isinstance(parsed, dict):
+                            result.update(parsed)
+                            break
+        except Exception:
+            pass
+    finally:
+        with _TORCH_PROBE_LOCK:
+            inflight.result = dict(result)
+            if _TORCH_PROBE_EPOCH == inflight.epoch:
+                _TORCH_PROBE_CACHE[exe] = dict(result)
+            if _TORCH_PROBE_INFLIGHT.get(exe) is inflight:
+                _TORCH_PROBE_INFLIGHT.pop(exe, None)
+            inflight.done.set()
+    return dict(result)
 
 
 @dataclass(frozen=True)

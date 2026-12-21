@@ -42,10 +42,25 @@ declare global {
       overlayLayout?: (height: number, stopRect: DOMRectInit | null) => void;
       platform: string;
       softwareRenderActive?: boolean;
+      initialAlwaysRunAsAdmin?: boolean;
       backendUrl?: string;
       initialThemeMode?: ThemeMode | null;
       notifyThemeChanged?: (isDark: boolean) => void;
       saveThemeMode?: (mode: ThemeMode, isDark: boolean) => void;
+      getUiPreferences?: () => Promise<{
+        ok: boolean;
+        alwaysRunAsAdmin: boolean;
+        isAdmin: boolean;
+        softwareRenderActive?: boolean;
+      }>;
+      setAlwaysRunAsAdmin?: (enabled: boolean) => Promise<{
+        ok: boolean;
+        alwaysRunAsAdmin: boolean;
+        isAdmin: boolean;
+      }>;
+      onUiPreferencesChanged?: (
+        callback: (prefs: { alwaysRunAsAdmin?: boolean }) => void
+      ) => () => void;
       rpcInvoke?: (req: {
         method?: string;
         path: string;
@@ -215,9 +230,9 @@ export async function forceStopAutomation(options?: {
   }
 
   if (gracefulOk) {
-    const deadline = Date.now() + 2000;
+    const deadline = Date.now() + 3500;
     while (Date.now() < deadline) {
-      await new Promise((r) => window.setTimeout(r, 320));
+      await new Promise((r) => window.setTimeout(r, 250));
       try {
         const st = await api.getStatus();
         if (!st.running && !st.starting) {
@@ -232,7 +247,7 @@ export async function forceStopAutomation(options?: {
   if (!includeCancel) {
     try {
       await api.cancelAll();
-      await new Promise((r) => window.setTimeout(r, 450));
+      await new Promise((r) => window.setTimeout(r, 700));
       const st = await api.getStatus();
       if (!st.running && !st.starting) {
         return { ok: true, forced: false, message: gracefulMsg || '已强制中止挂机' };

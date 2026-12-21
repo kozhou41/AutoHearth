@@ -368,13 +368,16 @@ def _find_latest_decks_log() -> Optional[Path]:
         cand = Path(power).resolve().parent / "Decks.log"
         if cand.is_file():
             return cand
-    root = Path(log_root).expanduser()
-    if not root.is_dir():
+    try:
+        root = Path(log_root).expanduser()
+        if not root.is_dir():
+            return None
+        direct = root / "Decks.log"
+        if direct.is_file():
+            return direct
+        matches = sorted(root.glob("Hearthstone_*/Decks.log"))
+    except OSError:
         return None
-    direct = root / "Decks.log"
-    if direct.is_file():
-        return direct
-    matches = sorted(root.glob("Hearthstone_*/Decks.log"))
     return matches[-1] if matches else None
 
 
@@ -975,7 +978,7 @@ class HearthPilotPlanner:
                 os.environ["PATH"] = f"{dotnet_dir}{os.pathsep}{cur_path}"
 
         device = device_override or paths["device"]
-        from .portable_model import is_portable_model_path  # noqa: PLC0415
+        from ._training_metadata import is_portable_model_path  # noqa: PLC0415
 
         if is_portable_model_path(ckpt):
             portable_bridge = str((Path(__file__).resolve().parent / "portable_advisor_bridge.py").resolve())

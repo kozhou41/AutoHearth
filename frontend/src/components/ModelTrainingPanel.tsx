@@ -186,7 +186,10 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
   const { rows: pageModels, pagination: modelPagination, showIndex: showModelIndex } = useListPagination(models);
   const [trainingJobs, setTrainingJobs] = useState<TrainingJobSummary[]>([]);
   const [evalJobs, setEvalJobs] = useState<EvaluationJobSummary[]>([]);
-  const [loadingJobs, setLoadingJobs] = useState<boolean>(false);
+  const [loadingJobs, setLoadingJobs] = useState<boolean>(true);
+  const jobsFetchSeqRef = useRef<number>(0);
+  const planRequestKeyRef = useRef<string>('30:online:0:0:0:0');
+  const lastResolvedPlanKeyRef = useRef<string>('');
   const [trainView, setTrainView] = useState<'list' | 'detail'>('list');
   const [evalView, setEvalView] = useState<'list' | 'detail'>('list');
   const [selectedEvalReport, setSelectedEvalReport] = useState<PairedEvaluationReport | null>(null);
@@ -334,16 +337,32 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
     opponentPasteCodes,
   ]);
 
-  const applyOverview = useCallback((ov: TrainingOverviewResponse) => {
+  const applyOverview = useCallback((ov: TrainingOverviewResponse, seqAtStart?: number) => {
     setEnvOverview(ov.environment);
     setBuiltinDecks(ov.builtin_decks || []);
     const nextModels = ov.models || [];
     setModels(nextModels);
-    if (ov.jobs) setTrainingJobs(ov.jobs);
-    if (ov.eval_jobs) setEvalJobs(ov.eval_jobs);
+    const canApplyOverviewJobs =
+      seqAtStart === undefined || jobsFetchSeqRef.current <= seqAtStart;
+    if (canApplyOverviewJobs) {
+      if (ov.jobs) setTrainingJobs(ov.jobs);
+      if (ov.eval_jobs) setEvalJobs(ov.eval_jobs);
+      setLoadingJobs(false);
+    }
     setTraining(ov.training);
     setEvaluation(ov.evaluation);
-    setPlan((prev) => prev || ov.default_plan);
+    if (ov.default_plan && !lastResolvedPlanKeyRef.current) {
+      if (planRequestKeyRef.current === '30:online:0:0:0:0') {
+        lastResolvedPlanKeyRef.current = '30:online:0:0:0:0';
+        setPlan(ov.default_plan);
+        if (ov.default_plan.mode === 'online') {
+          setGamesPerRound(ov.default_plan.games_per_round);
+          setRounds(ov.default_plan.rounds);
+        }
+      } else {
+        setPlan((prev) => prev || ov.default_plan);
+      }
+    }
     setCurveRunId((prev) => {
       const runs = nextModels.filter(model => model.has_run_backup);
       if (runs.some(model => model.id === prev)) return prev;
@@ -394,10 +413,11 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
   }, []);
 
   const fetchOverview = useCallback(async () => {
+    const seqAtStart = jobsFetchSeqRef.current;
     try {
       const ov = await api.getTrainingOverview();
       if (ov.ok) {
-        applyOverview(ov);
+        applyOverview(ov, seqAtStart);
       }
     } catch (err) {
       message.error(err instanceof Error ? err.message : '加载模型训练中心数据失败');
@@ -407,26 +427,30 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
   }, [applyOverview, message]);
 
   const refreshJobLists = useCallback(async (signal?: AbortSignal) => {
+    const seq = ++jobsFetchSeqRef.current;
     setLoadingJobs(true);
     try {
       const [trJobsRes, evJobsRes] = await Promise.all([
         api.getTrainingJobs(signal),
         api.getEvaluationJobs(signal),
       ]);
-      if (!signal?.aborted) {
+      if (!signal?.aborted && seq === jobsFetchSeqRef.current) {
         if (trJobsRes.ok) setTrainingJobs(trJobsRes.jobs || []);
         if (evJobsRes.ok) setEvalJobs(evJobsRes.jobs || []);
       }
     } catch {
       // transient network error
     } finally {
-      if (!signal?.aborted) setLoadingJobs(false);
+      if (!signal?.aborted && seq === jobsFetchSeqRef.current) setLoadingJobs(false);
     }
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
+    void refreshJobLists(controller.signal);
     void fetchOverview();
-  }, [fetchOverview]);
+    return () => controller.abort();
+  }, [fetchOverview, refreshJobLists]);
 
   // Poll training or evaluation progress smoothly while running
   const isTrainingRunning = training?.status === 'running';
@@ -516,8 +540,15 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
     return 0;
   }, [hasSpecificPrimaryDeck, opponentMode, opponentBuiltinNames.length, opponentValidation]);
 
+  const effectiveManualGames = manualPlan ? gamesPerRound : 0;
+  const effectiveManualRounds = manualPlan ? rounds : 0;
+  const planRequestKey = `${budgetMinutes}:${mode}:${manualPlan ? 1 : 0}:${effectiveManualGames}:${effectiveManualRounds}:${effectiveOpponentCount}`;
+  planRequestKeyRef.current = planRequestKey;
+
   // Recalculate training plan recommendation whenever time budget / manual params / opponent count changes
   useEffect(() => {
+    if (loadingOverview) return;
+    if (planRequestKey === lastResolvedPlanKeyRef.current) return;
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
@@ -525,11 +556,12 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
           budget_minutes: budgetMinutes,
           mode,
           manual: manualPlan,
-          games_per_round: gamesPerRound,
-          rounds,
+          games_per_round: manualPlan ? effectiveManualGames : 16,
+          rounds: manualPlan ? effectiveManualRounds : 3,
           opponent_count: effectiveOpponentCount,
         });
         if (!cancelled && res.ok) {
+          lastResolvedPlanKeyRef.current = planRequestKey;
           setPlan(res.plan);
           if (!manualPlan && res.plan.mode === 'online') {
             setGamesPerRound(res.plan.games_per_round);
@@ -544,7 +576,16 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [budgetMinutes, mode, manualPlan, gamesPerRound, rounds, effectiveOpponentCount]);
+  }, [
+    loadingOverview,
+    planRequestKey,
+    budgetMinutes,
+    mode,
+    manualPlan,
+    effectiveManualGames,
+    effectiveManualRounds,
+    effectiveOpponentCount,
+  ]);
 
   // Check custom deck validation freshness
   const currentPrimaryKey = `${customDeckName.trim()}::${customDeckCode.trim()}`;
@@ -1594,7 +1635,7 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
       {subTab === 'train' && trainView === 'list' && (
         <TrainingJobsListView
           jobs={trainingJobs}
-          loading={loadingJobs || loadingOverview}
+          loading={loadingJobs}
           isAnyBusy={Boolean(isTrainingRunning || isEvalRunning)}
           pausingTrain={pausingTrain}
           resumingTrain={resumingTrain}
@@ -2770,7 +2811,7 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
       {subTab === 'eval' && evalView === 'list' && (
         <EvaluationJobsListView
           jobs={evalJobs}
-          loading={loadingJobs || loadingOverview}
+          loading={loadingJobs}
           stoppingEval={stoppingEval}
           availableModelIds={new Set(models.map((m) => m.id))}
           onRefresh={() => void refreshJobLists()}

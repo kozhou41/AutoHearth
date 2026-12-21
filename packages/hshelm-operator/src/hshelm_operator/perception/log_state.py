@@ -30,6 +30,30 @@ def _is_valid_configured_name(name: str) -> bool:
     return bool(name and name.strip() and name.strip() not in _PLACEHOLDER_NAMES)
 
 
+def _resolve_oppo_player_id(state, my_pid: str) -> str:
+    """Resolve opponent's PlayerID from registered game players instead of assuming (1, 2).
+
+    Modern Hearthstone patches / Duos / Brawl slots can assign non-(1, 2) PlayerIDs
+    such as (1, 3) or (2, 4); computing `3 - int(my_pid)` yields nonexistent IDs
+    ("2" or "-1") and breaks `oppo_entity_id` lookup.
+    """
+    my_str = str(my_pid or "0")
+    for source in (
+        getattr(state, "player_id_map_dict", None) or {},
+        getattr(state, "player_names", None) or {},
+    ):
+        others = [str(pid) for pid in source.keys() if str(pid) not in ("", "0", my_str)]
+        if others:
+            return others[0]
+    try:
+        num = int(my_str)
+        if num in (1, 2):
+            return str(3 - num)
+    except (TypeError, ValueError):
+        pass
+    return "0"
+
+
 def _resolve_player_entity_id(state, entity_string: str) -> tuple[str, bool]:
     """Resolve a player name from `TAG_CHANGE Entity=<player>` to `(entity_id, is_mine)`.
 
@@ -773,6 +797,11 @@ def update_state(state, line_info_container):
 
         state.current_update_id = player_entity_id
         state.add_player_entity(player_entity_id, player_id, player_entity)
+        if state.my_player_id != "0" and (
+            state.oppo_player_id == "0"
+            or state.oppo_player_id not in state.player_id_map_dict
+        ):
+            state.oppo_player_id = _resolve_oppo_player_id(state, state.my_player_id)
 
     elif line_info_container.line_type == LOG_LINE_FULL_ENTITY:
         card_id = line_info_container.info_dict["card"]
@@ -882,8 +911,7 @@ def update_state(state, line_info_container):
                and value not in ["HERO", "HERO_POWER", "PLAYER", "GAME"] \
                and "CONTROLLER" in state.current_update_entity.tag_dict:
                 state.my_player_id = state.current_update_entity.query_tag("CONTROLLER")
-                # 双方PlayerID, 一个是1, 一个是2
-                state.oppo_player_id = str(3 - int(state.my_player_id))
+                state.oppo_player_id = _resolve_oppo_player_id(state, state.my_player_id)
                 # debug_print(f"my_player_id: {state.my_player_id}")
 
         entity = state.current_update_entity
@@ -907,11 +935,8 @@ def update_state(state, line_info_container):
         if _is_valid_configured_name(MY_NAME) and MY_NAME.strip().lower() in player_name.lower():
             # 日志明确给出“我”的名字：直接确立己方 PlayerID，
             # 不再依赖“第一张卡”的 CONTROLLER 推断（那会因先读到对手怪而反）。
-            try:
-                my_pid = str(player_id)
-                oppo_pid = str(3 - int(my_pid))
-            except (TypeError, ValueError):
-                my_pid = oppo_pid = None
+            my_pid = str(player_id)
+            oppo_pid = _resolve_oppo_player_id(state, my_pid)
             if my_pid and (state.my_player_id != my_pid
                            or state.oppo_player_id != oppo_pid):
                 state.my_player_id = my_pid
@@ -930,14 +955,16 @@ def update_state(state, line_info_container):
                 if "UNKNOWN" in pname.upper()
             ]
             if len(real_pids) == 1 and len(unknown_pids) == 1:
-                try:
-                    my_pid = str(real_pids[0])
-                    oppo_pid = str(3 - int(my_pid))
-                    state.my_player_id = my_pid
-                    state.oppo_player_id = oppo_pid
-                    state.my_name = state.player_names[my_pid]
-                except (TypeError, ValueError):
-                    pass
+                my_pid = str(real_pids[0])
+                oppo_pid = str(unknown_pids[0])
+                state.my_player_id = my_pid
+                state.oppo_player_id = oppo_pid
+                state.my_name = state.player_names[my_pid]
+        elif state.my_player_id != "0" and (
+            state.oppo_player_id == "0"
+            or state.oppo_player_id not in state.player_id_map_dict
+        ):
+            state.oppo_player_id = _resolve_oppo_player_id(state, state.my_player_id)
         elif state.my_player_id != "0" and str(player_id) == state.my_player_id:
             if player_name.strip() and "UNKNOWN" not in player_name.upper():
                 state.my_name = player_name.strip()

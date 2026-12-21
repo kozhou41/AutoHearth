@@ -244,6 +244,18 @@ export interface StatusSnapshot {
   permissions?: MacPermissionsState;
   training_running?: boolean;
   active_inference_model?: ActiveInferenceModelBrief | null;
+  enter_battle?: {
+    running?: boolean;
+    stage?: string;
+    ok?: boolean | null;
+    message?: string;
+  };
+  restart_hs?: {
+    running?: boolean;
+    stage?: string;
+    ok?: boolean | null;
+    message?: string;
+  };
 }
 
 export interface ActiveInferenceModelBrief {

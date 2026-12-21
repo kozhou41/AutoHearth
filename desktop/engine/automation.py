@@ -726,7 +726,11 @@ def api_enter_battle(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
             state.log("ERROR", f"进入对战失败：{exc}")
 
     threading.Thread(target=_worker, name="hs-enter-battle", daemon=True).start()
-    return {"ok": True, "message": "已开始进入对战。", "enter_battle": dict(state.ENTER_STATE)}
+    return {
+        "ok": True,
+        "message": "正在引导进入传统对战（到达选择套牌页后自动停住，不会启动挂机）。",
+        "enter_battle": dict(state.ENTER_STATE),
+    }
 
 
 def restart_hearthstone_steps(should_abort=None) -> bool:
@@ -839,16 +843,18 @@ def _restart_wait_main_menu() -> bool:
 def _restart_hearthstone_worker() -> bool:
     was_resident = resident.will_act()
     if was_resident:
-        resident.pause_supervisor("手动重启")
+        resident.pause_supervisor("手动重启炉石")
+        resident.record_manual_stop("手动重启炉石")
     try:
         state.restart_stage("restarting")
         if not restart_hearthstone_steps():
             state.restart_finish("restart_failed", False, "重启炉石失败（见日志）")
             return False
-        return _restart_wait_main_menu()
+        ok = _restart_wait_main_menu()
+        if ok and was_resident:
+            state.log("SYS", "手动重启炉石完成，已停在主界面待机（不会自动启动挂机，需挂机请手动点击「开始挂机」）。")
+        return ok
     finally:
-        if was_resident:
-            resident.resume_after_restart()
         with state.RESTART_LOCK:
             state.RESTART_STATE["running"] = False
 
@@ -888,7 +894,10 @@ def api_restart_hearthstone(body: Optional[dict[str, Any]] = None) -> dict[str, 
                 state.RESTART_STATE["running"] = False
 
     threading.Thread(target=_worker, name="hs-restart-api", daemon=True).start()
-    return {"ok": True, "message": "已开始重启炉石（停止自动化 → 结束进程 → 清空日志 → 重新启动 → 等主界面）。"}
+    return {
+        "ok": True,
+        "message": "已开始重启炉石（重启到达主界面后停住待机，不会自动启动挂机）。",
+    }
 
 
 # ---------------------------------------------------------------- Background Monitors

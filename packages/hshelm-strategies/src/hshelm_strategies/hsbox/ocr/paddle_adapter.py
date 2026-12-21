@@ -83,6 +83,7 @@ class PaddleOcrAdapter:
         else:
             self.name = "paddleocr"
         self._lock = threading.RLock()
+        self._warmup_thread = None
         self._recognize_count = 0
         if shrink_every is None:
             try:
@@ -164,6 +165,30 @@ class PaddleOcrAdapter:
                     else:
                         sys.modules.pop("click", None)
             return self
+
+    def warmup_async(self) -> bool:
+        """Start loading PaddleOCR in a background thread so Turn 1/2 never stalls ~35-44s."""
+        if self._use_apple_vision or self.engine is not None:
+            return False
+        with self._lock:
+            if self.engine is not None:
+                return False
+            existing = self._warmup_thread
+            if existing is not None and existing.is_alive():
+                return False
+
+            def _run():
+                try:
+                    self.load()
+                except Exception:
+                    pass
+
+            thread = threading.Thread(
+                target=_run, name="hs-paddle-warmup", daemon=True
+            )
+            self._warmup_thread = thread
+            thread.start()
+            return True
 
     def shrink_memory(self) -> int:
         """收缩 Paddle predictor 内部临时张量与内存池（不销毁引擎）。"""

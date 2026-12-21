@@ -30,6 +30,7 @@ const {
   findRealWindowsPython,
   buildWindowsEnvProbeFallback,
   buildWindowsBootstrapPsArgs,
+  coordinateWindowsStartupElevation,
 } = require('./windows-bootstrap.cjs');
 
 const IS_MAC = process.platform === 'darwin';
@@ -184,6 +185,38 @@ function getUserLocatorPath() {
 
 function getUiPreferencesPath() {
   return path.join(app.getPath('userData'), 'ui-preferences.json');
+}
+
+function readAlwaysRunAsAdminPref() {
+  const prefs = readJsonSafe(getUiPreferencesPath());
+  return Boolean(prefs && prefs.alwaysRunAsAdmin === true);
+}
+
+function setAlwaysRunAsAdminPref(enabled) {
+  const nextVal = Boolean(enabled);
+  try {
+    const prefsPath = getUiPreferencesPath();
+    const prev = readJsonSafe(prefsPath) || {};
+    writeJsonAtomicSync(prefsPath, { ...prev, alwaysRunAsAdmin: nextVal });
+  } catch {
+    writeUiPreferencesPatch({ alwaysRunAsAdmin: nextVal });
+  }
+  try {
+    buildAppMenu();
+  } catch {
+    // ignore before app is ready
+  }
+  try {
+    refreshWindowsTrayMenu();
+  } catch {
+    // ignore when tray is not initialized
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('hs:ui-preferences-changed', {
+      alwaysRunAsAdmin: nextVal,
+    });
+  }
+  return nextVal;
 }
 
 function readSavedThemeMode(projectRoot) {
@@ -374,7 +407,9 @@ function ensureSeededRuntimeWorkspace(seedDir) {
         'packages/hshelm-operator/src/hshelm_operator/runtime/runners.py',
         'packages/hshelm-operator/src/hshelm_operator/runtime/sdk_host.py',
         'packages/hshelm-strategies/src/hshelm_strategies/hsbox/box_api/launcher.py',
+        'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/_training_metadata.py',
         'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/custom_pilot.py',
+        'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/hardware.py',
         'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/planner.py',
         'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/portable_model.py',
         'packages/hshelm-sim-pilot/src/hshelm_sim_pilot/portable_advisor_bridge.py',
@@ -972,6 +1007,29 @@ function buildAppMenu() {
         if (activeProjectRoot) shell.openPath(activeProjectRoot);
       },
     },
+    ...(IS_WIN
+      ? [
+          { type: 'separator' },
+          {
+            label: '始终以管理员身份启动',
+            type: 'checkbox',
+            checked: readAlwaysRunAsAdminPref(),
+            click: (menuItem) => {
+              setAlwaysRunAsAdminPref(Boolean(menuItem.checked));
+            },
+          },
+          ...(!isWindowsAdmin()
+            ? [
+                {
+                  label: '立即以管理员身份重启…',
+                  click: () => {
+                    void relaunchCurrentInstanceAsAdmin();
+                  },
+                },
+              ]
+            : []),
+        ]
+      : []),
     { type: 'separator' },
     ...(IS_MAC
       ? [
@@ -1116,6 +1174,7 @@ async function createMainWindow() {
         `--hs-theme-mode=${savedThemeMode}`,
         ...(app.isPackaged ? ['--hs-bundled'] : []),
         ...(softwareRenderActive ? ['--hs-software-render=1'] : []),
+        ...(readAlwaysRunAsAdminPref() ? ['--hs-always-admin=1'] : []),
       ],
     },
   });
@@ -1483,7 +1542,7 @@ ipcMain.handle('hs:open-logs-dir', async () => {
   }
 });
 
-ipcMain.handle('hs:relaunch-as-admin', async () => {
+async function relaunchCurrentInstanceAsAdmin() {
   if (!IS_WIN || isWindowsAdmin()) return { ok: true };
   // Release single-instance lock BEFORE spawning the elevated instance so it doesn't
   // see our lock and immediately quit before we finish stopping the backend.
@@ -1505,7 +1564,25 @@ ipcMain.handle('hs:relaunch-as-admin', async () => {
   await stopManagedBackend().catch(() => {});
   app.exit(0);
   return { ok: true };
+}
+
+ipcMain.handle('hs:get-ui-preferences', async () => ({
+  ok: true,
+  alwaysRunAsAdmin: readAlwaysRunAsAdminPref(),
+  isAdmin: isWindowsAdmin(),
+  softwareRenderActive,
+}));
+
+ipcMain.handle('hs:set-always-run-as-admin', async (_event, enabled) => {
+  const val = setAlwaysRunAsAdminPref(Boolean(enabled));
+  return {
+    ok: true,
+    alwaysRunAsAdmin: val,
+    isAdmin: isWindowsAdmin(),
+  };
 });
+
+ipcMain.handle('hs:relaunch-as-admin', async () => relaunchCurrentInstanceAsAdmin());
 
 ipcMain.handle('hs:force-stop-backend', async () => {
   if (forceResetPromise) return forceResetPromise;
@@ -1589,6 +1666,50 @@ function navigateToMainTab(tab) {
   }
 }
 
+function refreshWindowsTrayMenu() {
+  if (!IS_WIN || !appTray || appTray.isDestroyed()) return;
+  const contextMenu = Menu.buildFromTemplate([
+    { label: '显示主窗口', click: () => showAndFocusMainWindow() },
+    { label: '隐藏到托盘', click: () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide(); } },
+    { type: 'separator' },
+    { label: '急停当前挂机', click: () => triggerTrayEmergencyStop() },
+    { label: '作战中枢', click: () => navigateToMainTab('cockpit') },
+    { label: '模型训练中心', click: () => navigateToMainTab('training') },
+    { label: '关于炉石星舵', click: () => navigateToMainTab('about') },
+    { type: 'separator' },
+    { label: '⭐ 给炉石星舵点 Star (GitHub)', click: () => shell.openExternal(GITHUB_REPO_URL).catch(() => {}) },
+    {
+      label: '打开日志目录',
+      click: () => {
+        const root = activeProjectRoot || path.join(app.getPath('userData'), 'runtime-workspace');
+        const logsDir = path.join(root, 'logs');
+        shell.openPath(fs.existsSync(logsDir) ? logsDir : root).catch(() => {});
+      },
+    },
+    {
+      label: '始终以管理员身份启动',
+      type: 'checkbox',
+      checked: readAlwaysRunAsAdminPref(),
+      click: (menuItem) => {
+        setAlwaysRunAsAdminPref(Boolean(menuItem.checked));
+      },
+    },
+    ...(!isWindowsAdmin()
+      ? [
+          {
+            label: '🛡️ 以管理员身份重启',
+            click: () => {
+              void relaunchCurrentInstanceAsAdmin();
+            },
+          },
+        ]
+      : []),
+    { type: 'separator' },
+    { label: '退出炉石星舵', click: () => { isQuitting = true; app.quit(); } },
+  ]);
+  appTray.setContextMenu(contextMenu);
+}
+
 function createWindowsTray() {
   if (!IS_WIN || appTray) return;
   try {
@@ -1596,52 +1717,7 @@ function createWindowsTray() {
     const trayImg = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 });
     appTray = new Tray(trayImg);
     appTray.setToolTip('炉石星舵 · HearthStoneHelm');
-    const contextMenu = Menu.buildFromTemplate([
-      { label: '显示主窗口', click: () => showAndFocusMainWindow() },
-      { label: '隐藏到托盘', click: () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide(); } },
-      { type: 'separator' },
-      { label: '急停当前挂机', click: () => triggerTrayEmergencyStop() },
-      { label: '作战中枢', click: () => navigateToMainTab('cockpit') },
-      { label: '模型训练中心', click: () => navigateToMainTab('training') },
-      { label: '关于炉石星舵', click: () => navigateToMainTab('about') },
-      { type: 'separator' },
-      { label: '⭐ 给炉石星舵点 Star (GitHub)', click: () => shell.openExternal(GITHUB_REPO_URL).catch(() => {}) },
-      {
-        label: '打开日志目录',
-        click: () => {
-          const root = activeProjectRoot || path.join(app.getPath('userData'), 'runtime-workspace');
-          const logsDir = path.join(root, 'logs');
-          shell.openPath(fs.existsSync(logsDir) ? logsDir : root).catch(() => {});
-        },
-      },
-      ...(!isWindowsAdmin()
-        ? [
-            {
-              label: '🛡️ 以管理员身份重启',
-              click: () => {
-                try {
-                  app.releaseSingleInstanceLock();
-                } catch {
-                  // ignore
-                }
-                if (relaunchElevatedWindows()) {
-                  isQuitting = true;
-                  stopManagedBackend().catch(() => {}).finally(() => app.exit(0));
-                } else {
-                  try {
-                    app.requestSingleInstanceLock();
-                  } catch {
-                    // ignore
-                  }
-                }
-              },
-            },
-          ]
-        : []),
-      { type: 'separator' },
-      { label: '退出炉石星舵', click: () => { isQuitting = true; app.quit(); } },
-    ]);
-    appTray.setContextMenu(contextMenu);
+    refreshWindowsTrayMenu();
     appTray.on('click', () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         if (mainWindow.isVisible() && !mainWindow.isMinimized()) mainWindow.focus();
@@ -1655,22 +1731,29 @@ function createWindowsTray() {
 }
 
 // On Windows, default startup uses standard user privilege (asInvoker).
-// Elevation is requested on-demand when launching Box / controlling an elevated game client
-// via `hs:relaunch-as-admin` or ShellExecuteW("runas").
-let gotLock = app.requestSingleInstanceLock();
-if (!gotLock && IS_WIN && process.argv.includes('--elevated-retry')) {
-  // Give the previous non-elevated instance a brief window to finish releasing its lock.
-  const deadline = Date.now() + 4000;
-  while (!gotLock && Date.now() < deadline) {
+// If the user opted into `alwaysRunAsAdmin` in ui-preferences.json, elevate automatically
+// AFTER verifying single-instance lock (and fall back gracefully to standard mode if UAC is declined).
+const startupDecision = coordinateWindowsStartupElevation({
+  platform: process.platform,
+  argv: process.argv,
+  env: process.env,
+  prefs: readJsonSafe(getUiPreferencesPath()),
+  checkIsAdmin: isWindowsAdmin,
+  requestSingleInstanceLock: () => app.requestSingleInstanceLock(),
+  releaseSingleInstanceLock: () => app.releaseSingleInstanceLock(),
+  relaunchElevated: relaunchElevatedWindows,
+  waitMs: (ms) => {
     try {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
     } catch {
-      break;
+      // ignore
     }
-    gotLock = app.requestSingleInstanceLock();
-  }
-}
-if (!gotLock) {
+  },
+});
+if (startupDecision.action === 'quit-elevating') {
+  isQuitting = true;
+  app.exit(0);
+} else if (startupDecision.action !== 'continue') {
   app.quit();
 } else {
   app.on('second-instance', () => showAndFocusMainWindow());

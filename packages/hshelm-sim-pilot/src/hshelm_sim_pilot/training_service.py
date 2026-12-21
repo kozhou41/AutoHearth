@@ -58,14 +58,11 @@ from .planner import (
     probe_hearthpilot_environment,
     resolve_hearthpilot_paths,
 )
-from .portable_model import (
+from ._training_metadata import (
     PORTABLE_MANIFEST_FILENAME,
     is_portable_model_path,
     is_portable_zip_bytes,
     read_portable_manifest,
-    validate_portable_model,
-)
-from .training_worker import (
     EVENT_PREFIX,
     OPTIMIZER_STATE_FILENAME,
     RESUME_STATE_FILENAME,
@@ -363,6 +360,7 @@ class HearthPilotTrainingService:
             d.mkdir(parents=True, exist_ok=True)
 
         self._lock = threading.RLock()
+        self._hw_probe_lock = threading.Lock()
         self._model_switch_lock = threading.Lock()
         self._job_start_lock = threading.Lock()
         self._hw_cache: Optional[tuple[float, dict[str, Any]]] = None
@@ -605,16 +603,32 @@ class HearthPilotTrainingService:
     def hardware_info(self) -> dict[str, Any]:
         now = time.monotonic()
         with self._lock:
-            if self._hw_cache is not None and (now - self._hw_cache[0]) < 15.0:
+            if (
+                self._hw_cache is not None
+                and (now - self._hw_cache[0]) < 60.0
+                and not self._cuda_upgraded
+            ):
                 return dict(self._hw_cache[1])
-            force_sub = self._cuda_upgraded
-        spec = _detect_hardware_spec(
-            project_root=self._project_root,
-            force_subprocess_probe=force_sub,
-        )
-        with self._lock:
-            self._hw_cache = (now, dict(spec))
-        return spec
+        with self._hw_probe_lock:
+            now = time.monotonic()
+            with self._lock:
+                if (
+                    self._hw_cache is not None
+                    and (now - self._hw_cache[0]) < 60.0
+                    and not self._cuda_upgraded
+                ):
+                    return dict(self._hw_cache[1])
+                force_sub = self._cuda_upgraded
+            spec = _detect_hardware_spec(
+                project_root=self._project_root,
+                force_subprocess_probe=force_sub,
+            )
+            finished_at = time.monotonic()
+            with self._lock:
+                if force_sub:
+                    self._cuda_upgraded = False
+                self._hw_cache = (finished_at, dict(spec))
+            return dict(spec)
 
     def cuda_upgrade_status(self) -> dict[str, Any]:
         with self._cuda_lock:
@@ -693,6 +707,12 @@ class HearthPilotTrainingService:
                     self._cuda_ok = False
                     self._cuda_error = err_msg
             finally:
+                try:
+                    from .hardware import invalidate_torch_probe_cache
+
+                    invalidate_torch_probe_cache()
+                except Exception:
+                    pass
                 with self._lock:
                     self._hw_cache = None
                 with self._cuda_lock:
@@ -1662,6 +1682,7 @@ class HearthPilotTrainingService:
                         raise ValueError(f"压缩包内未找到 {PORTABLE_MANIFEST_FILENAME}。")
                     manifest_path = found[0]
 
+                from .portable_model import validate_portable_model
                 portable_info = validate_portable_model(manifest_path)
             except Exception:
                 shutil.rmtree(dest_dir, ignore_errors=True)

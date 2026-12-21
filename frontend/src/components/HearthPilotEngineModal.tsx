@@ -310,7 +310,7 @@ export function HearthPilotEngineModal({
       title="切换 HearthPilot 引擎源码"
       width={800}
       centered
-      styles={{ body: { maxHeight: '70dvh', overflowY: 'auto' } }}
+      styles={{ body: { maxHeight: '70dvh', overflowY: 'auto', overflowX: 'hidden' } }}
       keyboard={!childDialogOpen && !busy}
       maskClosable={!childDialogOpen && !busy}
       onCancel={() => {

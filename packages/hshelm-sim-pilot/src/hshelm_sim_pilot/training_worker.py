@@ -32,7 +32,13 @@ import numpy as np
 import torch
 from hshelm_operator.core.log_tail import bounded_lines, bounded_log_text
 
-EVENT_PREFIX = "__HP_EVENT__"
+from ._training_metadata import (
+    EVENT_PREFIX,
+    OPTIMIZER_STATE_FILENAME,
+    RESUME_STATE_FILENAME,
+    _atomic_write_json,
+)
+
 _EVENT_LOCK = threading.Lock()
 
 
@@ -56,8 +62,6 @@ class PauseRequested(Exception):
     """Raised when the user clicks Pause Training."""
 
 
-RESUME_STATE_FILENAME = "resume_state.json"
-OPTIMIZER_STATE_FILENAME = "optimizer.pt"
 CHECKPOINT_PRUNE_MIN_ROUNDS = 20
 CHECKPOINT_MAX_MILESTONES = 10
 
@@ -151,13 +155,6 @@ def _prune_intermediate_checkpoints(
         except OSError:
             pass
     return removed
-
-
-def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
 
 
 def _save_checkpoint_atomic(ta: Any, path: Path, model: Any, vocab: Any, **extra: Any) -> None:

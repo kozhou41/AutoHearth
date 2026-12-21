@@ -349,6 +349,86 @@ function buildWindowsBootstrapPsArgs({ scriptArgs, mirror = 'tuna' }) {
   return ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded];
 }
 
+function shouldAutoElevateOnWindowsStartup({
+  platform = process.platform,
+  argv = process.argv,
+  env = process.env,
+  prefs = null,
+  isAdmin = false,
+} = {}) {
+  if (platform !== 'win32') return false;
+  if (!prefs || prefs.alwaysRunAsAdmin !== true) return false;
+  if (Boolean(isAdmin)) return false;
+  if (env && env.HEARTHSTONEHELM_NO_ELEVATE === '1') return false;
+  if (
+    Array.isArray(argv) &&
+    (argv.includes('--no-elevate') || argv.includes('--elevated-retry'))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function coordinateWindowsStartupElevation({
+  platform = process.platform,
+  argv = process.argv,
+  env = process.env,
+  prefs = null,
+  checkIsAdmin = () => true,
+  requestSingleInstanceLock = () => true,
+  releaseSingleInstanceLock = () => {},
+  relaunchElevated = () => false,
+  waitMs = () => {},
+} = {}) {
+  const isWin = platform === 'win32';
+  let gotLock = Boolean(requestSingleInstanceLock());
+  if (!gotLock && isWin && Array.isArray(argv) && argv.includes('--elevated-retry')) {
+    const deadline = Date.now() + 4000;
+    while (!gotLock && Date.now() < deadline) {
+      waitMs(150);
+      gotLock = Boolean(requestSingleInstanceLock());
+    }
+  }
+  if (!gotLock) {
+    return { action: 'quit-secondary', uacDeclinedFallback: false, isAdmin: false };
+  }
+
+  const isAdmin = isWin ? Boolean(checkIsAdmin()) : true;
+  if (
+    shouldAutoElevateOnWindowsStartup({
+      platform,
+      argv,
+      env,
+      prefs,
+      isAdmin,
+    })
+  ) {
+    try {
+      releaseSingleInstanceLock();
+    } catch {
+      // ignore
+    }
+    let elevatedLaunched = false;
+    try {
+      elevatedLaunched = Boolean(relaunchElevated());
+    } catch {
+      elevatedLaunched = false;
+    }
+    if (elevatedLaunched) {
+      return { action: 'quit-elevating', uacDeclinedFallback: false, isAdmin: false };
+    }
+    // User canceled UAC prompt or elevation failed: re-acquire lock and fall back to standard mode
+    // so the window still opens and the user can disable `alwaysRunAsAdmin` if desired.
+    const reacquired = Boolean(requestSingleInstanceLock());
+    if (!reacquired) {
+      return { action: 'quit-secondary', uacDeclinedFallback: true, isAdmin: false };
+    }
+    return { action: 'continue', uacDeclinedFallback: true, isAdmin: false };
+  }
+
+  return { action: 'continue', uacDeclinedFallback: false, isAdmin };
+}
+
 module.exports = {
   PYPI_SIMPLE_BY_MIRROR,
   isWindowsStorePythonAlias,
@@ -357,4 +437,6 @@ module.exports = {
   buildWindowsEnvProbeFallback,
   buildWindowsBootstrapPsCommand,
   buildWindowsBootstrapPsArgs,
+  shouldAutoElevateOnWindowsStartup,
+  coordinateWindowsStartupElevation,
 };
