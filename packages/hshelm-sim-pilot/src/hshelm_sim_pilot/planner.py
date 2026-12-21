@@ -122,6 +122,9 @@ _RE_RESET_BARE_PLAYER_UPDATING = re.compile(
 _RE_RESET_BRACKET_UPDATING = re.compile(
     r"^FULL_ENTITY\s*-\s*Updating\s+\[.*?\bid=(\d+)\b.*?\]\s+CardID=(\S*)\s*$"
 )
+_RE_CHOICE_CARD_REF = re.compile(
+    r"GameState\.DebugPrintEntityChoices\(\)\s*-\s*Entities\[\d+\]=\[.*?\bid=(\d+)\b.*?\bcardId=([^\s\]]+)"
+)
 _HERO_CLASS_BY_DBF: Optional[dict[int, str]] = None
 _BASE_HERO_DBF_BY_CLASS_CACHE: Optional[dict[str, int]] = None
 
@@ -776,6 +779,7 @@ class HearthPilotPlanner:
         self._last_logged_plan_sig: Optional[tuple[Any, ...]] = None
         self._in_game_reset_block: bool = False
         self._game_reset_block_depth: int = 0
+        self._rewind_stale_cards: Optional[dict[int, str]] = None
         self._timeline_choice_cache: dict[tuple[int, str], tuple[ActionKind, Optional[float]]] = {}
         self._cached_follow_choice: Optional[tuple[int, str, dict[str, Any]]] = None
         self._warmup_started: bool = False
@@ -1099,6 +1103,7 @@ class HearthPilotPlanner:
             self._in_game_reset_block = False
             self._game_reset_block_depth = 0
             self._timeline_choice_cache.clear()
+            self._rewind_stale_cards = None
 
     def win_prob_percent(self) -> Optional[float]:
         return self._last_win_prob
@@ -1146,6 +1151,13 @@ class HearthPilotPlanner:
         m_gs = _RE_GS_POWER_LINE.match(raw_line.rstrip("\r\n"))
         if m_gs:
             prefix, body = m_gs.group(1), m_gs.group(2).strip()
+            if body in ("CREATE_GAME", "RESET_GAME"):
+                # Rewind can reuse both entity IDs and choice IDs on the same turn.
+                # The replayed PLAY block can start *after* GAME_RESET ends.
+                self._rewind_stale_cards = {} if body == "RESET_GAME" else None
+                self._timeline_choice_cache.clear()
+                self._cached_follow_choice = None
+                self._last_logged_plan_sig = None
             if body.startswith("BLOCK_START"):
                 if "BlockType=GAME_RESET" in body:
                     self._in_game_reset_block = True
@@ -1183,10 +1195,30 @@ class HearthPilotPlanner:
                     resolved_eid = self._resolve_bare_updating_entity_id(m_bare.group(1))
                     if resolved_eid is not None:
                         raw_line = f"{prefix}FULL_ENTITY - Updating ID={resolved_eid} CardID={m_bare.group(2)}"
-                elif self._in_game_reset_block:
+                elif self._in_game_reset_block or self._rewind_stale_cards is not None:
                     m_br = _RE_RESET_BRACKET_UPDATING.match(body)
                     if m_br:
-                        self._tracker.entities.pop(int(m_br.group(1)), None)
+                        eid = int(m_br.group(1))
+                        if self._in_game_reset_block:
+                            self._tracker.entities.pop(eid, None)
+                        # The bracket describes the old timeline. Only the trailing
+                        # CardID describes the restored entity.
+                        restored = m_br.group(2)
+                        if self._rewind_stale_cards is not None and restored:
+                            old = re.search(r"\bcardId=([^\s\]]+)", body)
+                            if old and old.group(1) != restored:
+                                self._rewind_stale_cards[eid] = old.group(1)
+        elif self._rewind_stale_cards is not None:
+            if "GameState.SendChoices()" in raw_line:
+                self._rewind_stale_cards = None
+            elif "GameState.DebugPrintEntityChoices()" in raw_line:
+                # The first replayed offer can repeat the stale bracket even after
+                # BLOCK_END. Correct it before the parser updates both hand and offer.
+                ref = _RE_CHOICE_CARD_REF.search(raw_line)
+                if ref and self._rewind_stale_cards.get(int(ref.group(1))) == ref.group(2):
+                    entity = self._tracker.entities.get(int(ref.group(1)))
+                    if entity and entity.card_id:
+                        raw_line = raw_line[:ref.start(2)] + entity.card_id + raw_line[ref.end(2):]
 
         self._tracker.feed_line(raw_line)
 
@@ -1217,6 +1249,7 @@ class HearthPilotPlanner:
                 self._in_game_reset_block = False
                 self._game_reset_block_depth = 0
                 self._timeline_choice_cache.clear()
+                self._rewind_stale_cards = None
             if self._fixed_log_path is None:
                 self.sync_decks_log(path.parent / "Decks.log")
             try:
@@ -1224,6 +1257,7 @@ class HearthPilotPlanner:
                 if size < self._tailed_offset:
                     self._tracker.reset()
                     self._tailed_offset = 0
+                    self._rewind_stale_cards = None
                 if size == self._tailed_offset:
                     return path
                 with open(path, "r", encoding="utf-8", errors="ignore") as fh:
