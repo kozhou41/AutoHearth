@@ -14,3 +14,7 @@ Cross-platform (macOS Apple Silicon & Windows x64) live *Hearthstone* perception
 - `telemetry/`: Structured battle logs, live action feed, log classifier, and persistent cumulative stats.
 - `assets/`: Packaged `cards.json`, `card_rules.json`, and UI template images.
 - `cli.py`: `hshelm` CLI (`play`, `inspect-plugin`, `replay-log`, `doctor`).
+
+## License
+
+Derived from the GPL-3.0 upstream baseline (`HSLegendArriver`), this package is licensed under the [GNU General Public License v3.0 (GPL-3.0)](LICENSE).

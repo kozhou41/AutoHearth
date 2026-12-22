@@ -1538,7 +1538,7 @@ async function collectMacPermissionState() {
   try {
     if (rpcBridge.isRunning()) {
       const resp = await rpcBridge.request({ method: 'GET', path: '/api/macos/permissions', timeoutMs: 800 });
-      const perms = resp && resp.data && resp.data.permissions;
+      const perms = resp && resp.ok && resp.data && resp.data.permissions;
       if (perms) {
         accessibility = accessibility || Boolean(perms.accessibility);
         screen = screen || Boolean(perms.screen);

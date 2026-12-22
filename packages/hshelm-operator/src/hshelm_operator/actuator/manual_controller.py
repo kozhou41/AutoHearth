@@ -1523,13 +1523,21 @@ class ManualController:
             else:
                 # 未确认后的重试改走点击-点击路径：humanized 拖拽（macOS 恒走拖拽）
                 # 在死亡/复生/战吼动画期间发出的按下-移动-抬起会被客户端整段吞掉（#28）。
-                self.executor.attack(
-                    self._target_for_click(action.attacker, state),
-                    atk_target,
-                    self._board_slot_count(state, "friendly"),
-                    oppo_count,
-                    force_click=retry_attempt > 0,
-                )
+                try:
+                    self.executor.attack(
+                        self._target_for_click(action.attacker, state),
+                        atk_target,
+                        self._board_slot_count(state, "friendly"),
+                        oppo_count,
+                        force_click=retry_attempt > 0,
+                    )
+                except TypeError:
+                    self.executor.attack(
+                        self._target_for_click(action.attacker, state),
+                        atk_target,
+                        self._board_slot_count(state, "friendly"),
+                        oppo_count,
+                    )
             return ActionExecutionResult(True, "已执行攻击。")
 
         if isinstance(action, EndTurnAction):

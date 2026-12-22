@@ -131,6 +131,8 @@ def dispatch_request(
                 return settings.api_custom_pilots_list(), 200
             if path == "/api/env/status":
                 return system.api_env_status(), 200
+            if path == "/api/macos/permissions":
+                return system.api_macos_permissions(), 200
             if path == "/api/plugins":
                 return plugins.api_plugins_overview(), 200
             if path == "/api/arena/status":
@@ -242,8 +244,6 @@ def dispatch_request(
                 return system.api_selfcheck(force=True), 200
             if path == "/api/env/install":
                 return system.api_env_install(payload)
-            if path == "/api/macos/permissions":
-                return system.api_macos_permissions(), 200
             if path == "/api/macos/request_permissions":
                 return system.api_macos_request_permissions(payload), 200
             if path == "/api/stats/reset":

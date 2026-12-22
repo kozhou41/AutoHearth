@@ -11,3 +11,7 @@ Official non-neural strategy plugins for HearthStoneHelm, providing Windows Hear
   - **Box OCR (`ocr/*`)**: PaddleOCR / Apple Vision recognition for the Box recommendation panel with region calibration and visual verification.
   - **Protocol Adapter**: Exposes `HsBoxStrategy(StrategyProvider)`.
 - `hshelm_strategies.rules`: Pure-Python heuristic strategies (`rule:tempo`, `rule:aggro`, `rule:control`, `rule:midrange`) featuring lethal detection, board-trade evaluation, mulligan, and choice scoring (zero GPU / zero .NET required; also serves as millisecond anti-rope fallback for external plugins).
+
+## License
+
+Including Box driver modules derived from the GPL-3.0 upstream baseline (`HSLegendArriver`), this package is licensed under the [GNU General Public License v3.0 (GPL-3.0)](LICENSE).

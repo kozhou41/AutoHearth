@@ -14,3 +14,7 @@
 - `telemetry/`：结构化对局日志、实时动作流、日志分级与持久化累计战绩。
 - `assets/`：随包内置的 `cards.json`、`card_rules.json` 与 UI 模板图片。
 - `cli.py`：`hshelm` 命令行工具（`play`、`inspect-plugin`、`replay-log`、`doctor`）。
+
+## 开源协议
+
+本模块派生自 GPL-3.0 上游基线（`HSLegendArriver`），遵循 [GNU General Public License v3.0 (GPL-3.0)](LICENSE)。

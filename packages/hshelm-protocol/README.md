@@ -14,4 +14,4 @@ MIT 协议的开放策略协议与数据契约包，被 `hshelm-operator`、`hsh
 
 ## 开源协议
 
-本项目遵循 [MIT License](../../LICENSE)。
+本项目遵循 [MIT License](LICENSE)。

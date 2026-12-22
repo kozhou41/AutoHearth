@@ -878,6 +878,14 @@ class RecommendationFlow:
             if self.pending_action is not None:
                 return FlowStepResult(
                     FlowStepStatus.OBSERVE, "awaiting_action_confirmation")
+            # 退避等待可能持续 6~12s：重读最新状态，避免基于过期盘面误规划或回合切换后误操作。
+            state, revision = self.state_supplier()
+            if (not getattr(state, "is_my_turn", False)
+                    and getattr(state, "discover_choice_count", None)
+                    not in (1, 2, 3, 4)):
+                self._local_retry_key = None
+                self._local_retry_count = 0
+                return FlowStepResult(FlowStepStatus.OBSERVE, "opponent_turn")
         # 3) 搜索（把本回合的失败拉黑/预备实体/已动作信号带给搜索）。
         try:
             state.log_revision = revision

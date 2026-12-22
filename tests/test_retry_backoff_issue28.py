@@ -191,3 +191,43 @@ def test_click_executor_forwards_force_click_to_click_driver():
 
     ex.attack(Target("friendly", "hero", None), Target("enemy", "minion", 0), 0, 1)
     assert not seen[1]["kwargs"].get("force_click")
+
+
+def test_retry_backoff_refreshes_state_and_aborts_on_turn_change():
+    now = [0.0]
+    executed: list[tuple[float, int]] = []
+    flow = _make_flow(now, executed)
+    state, _ = flow.state_supplier()
+
+    flow.run_player_turn_step()
+    now[0] += 3.1
+    flow.run_player_turn_step()  # 进入退避
+
+    # 退避等待期间回合切换到对手：等待结束后应重读状态并中止重试，而非基于旧盘面重击
+    orig_sleep = flow.sleep
+
+    def _sleep_and_end_turn(seconds):
+        orig_sleep(seconds)
+        state.is_my_turn = False
+
+    flow.sleep = _sleep_and_end_turn
+    res = flow.run_player_turn_step()
+    assert res.status == FlowStepStatus.OBSERVE
+    assert res.diagnostics == "opponent_turn"
+    assert len(executed) == 1
+
+
+def test_rpc_get_macos_permissions_returns_200():
+    import sys
+    from pathlib import Path
+
+    desktop_dir = str(Path(__file__).resolve().parents[1] / "desktop")
+    if desktop_dir not in sys.path:
+        sys.path.insert(0, desktop_dir)
+    from engine import rpc_server
+
+    payload, status = rpc_server.dispatch_request("GET", "/api/macos/permissions")
+    assert status == 200
+    assert payload.get("ok") is True
+    assert isinstance(payload.get("permissions"), dict)
+    assert "accessibility" in payload["permissions"] and "screen" in payload["permissions"]
