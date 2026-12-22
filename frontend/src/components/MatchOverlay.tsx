@@ -218,12 +218,13 @@ function deltaTone(val: number | undefined | null): 'pos' | 'neg' | 'flat' {
   return 'flat';
 }
 
-function formatGames(games: number | undefined): string {
+function formatGames(games: number | undefined, isCardSampleSum = false): string {
   const n = Number(games || 0);
   if (n <= 0) return '';
-  if (n >= 10000) return `${(n / 10000).toFixed(1)}万局`;
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k局`;
-  return `${n}局`;
+  const unit = isCardSampleSum ? '样本' : '局';
+  if (n >= 10000) return `${(n / 10000).toFixed(1)}万${unit}`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k${unit}`;
+  return `${n}${unit}`;
 }
 
 function HudManaCurve({ curve, total }: { curve: Record<string, number>; total: number }) {
@@ -271,8 +272,12 @@ function ArenaDraftPanel({ data }: { data: Extract<OverlayData, { kind: 'arena' 
 
   const isHeroPhase = data.phase === 'HERO_PICK';
   const isLegendaryPhase = data.phase === 'LEGENDARY_PACKAGE_PICK';
-  const rateLabel = isHeroPhase ? '职业胜率' : '胜率';
   const recommended = data.cards.find((card) => card.chosen);
+  const rateLabel = isHeroPhase
+    ? '校正胜率'
+    : recommended?.win_rate_metric === 'deck'
+      ? '套牌胜率'
+      : '抽到胜率';
   const runnerUp = [...data.cards]
     .filter((card) => !card.chosen)
     .sort((a, b) => b.final_score - a.final_score)[0];
@@ -397,7 +402,7 @@ function ArenaDraftPanel({ data }: { data: Extract<OverlayData, { kind: 'arena' 
               const pkgTitle = isLegendaryPhase && pkgCards.length > 0
                 ? `${card.name_zh} +${pkgCards.length}`
                 : card.name_zh;
-              const gamesText = formatGames(card.sample_games);
+              const gamesText = formatGames(card.sample_games, isHeroPhase);
 
               return (
                 <section

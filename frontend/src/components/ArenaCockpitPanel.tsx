@@ -596,6 +596,10 @@ export const ArenaCockpitPanel: React.FC<ArenaCockpitPanelProps> = ({
                     ? 'Windows 端通过炉石盒子 DOM / 公开接口协同选牌'
                     : pubStats?.loaded
                       ? `来源：${pubStats.source === 'network' ? '实时公开接口' : '本地 24h 缓存'}${
+                          pubStats.data_source_label ? ` · ${pubStats.data_source_label}` : ''
+                        }${
+                          pubStats.data_arena_mode && pubStats.data_arena_mode !== effectiveArenaMode ? '（参考）' : ''
+                        }${
                           pubStats.meta_period_id ? ` · 赛季 #${pubStats.meta_period_id}` : ''
                         }`
                       : '无网时自动降级本地 cards.json 评分'}
@@ -1120,12 +1124,24 @@ export const ArenaCockpitPanel: React.FC<ArenaCockpitPanelProps> = ({
                         }}
                       >
                         <span>
-                          基准胜率：
+                          {ev.win_rate_metric === 'class'
+                            ? '校正胜率：'
+                            : ev.win_rate_metric === 'deck'
+                              ? '套牌胜率：'
+                              : '抽到胜率：'}
                           <strong>
                             {ev.base_winrate != null ? `${ev.base_winrate.toFixed(1)}%` : '启发式'}
                           </strong>
-                          {ev.sample_games > 0 ? ` (${ev.sample_games.toLocaleString()} 局)` : ''}
+                          {ev.sample_games > 0
+                            ? ` (${ev.sample_games.toLocaleString()} ${ev.win_rate_metric === 'class' ? '单卡样本' : '局'})`
+                            : ''}
+                          {ev.data_source_note ? ` · ${ev.data_source_note}` : ''}
                         </span>
+                        {ev.base_score != null && ev.package_score != null && (
+                          <span>
+                            主卡基准：<strong>{ev.base_score.toFixed(1)}</strong>
+                          </span>
+                        )}
                         {ev.package_score != null && (
                           <span>
                             组合包均分：<strong>{ev.package_score.toFixed(1)}</strong>
@@ -1141,7 +1157,7 @@ export const ArenaCockpitPanel: React.FC<ArenaCockpitPanelProps> = ({
                         )}
                         {ev.synergy_delta !== 0 && (
                           <span>
-                            协同修正：
+                            {ev.package_score != null ? '组合修正：' : '协同修正：'}
                             <strong style={{ color: ev.synergy_delta > 0 ? 'var(--hs-emerald)' : '#f59e0b' }}>
                               {ev.synergy_delta > 0 ? `+${ev.synergy_delta.toFixed(1)}` : ev.synergy_delta.toFixed(1)}
                             </strong>
@@ -1183,7 +1199,8 @@ export const ArenaCockpitPanel: React.FC<ArenaCockpitPanelProps> = ({
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
                   <Text strong style={{ fontSize: 12.5 }}>
-                    当期 11 职业公开竞技场胜率梯队（选英雄依据）
+                    当期 11 职业公开竞技场校正胜率梯队
+                    {pubStats?.data_source_label ? `（${pubStats.data_source_label}）` : '（选英雄依据）'}
                   </Text>
                   <Text type="secondary" style={{ fontSize: 11.5 }}>
                     {pubStats?.updated_at ? `更新于 ${pubStats.updated_at.slice(5, 16).replace('T', ' ')}` : '等待同步'}
