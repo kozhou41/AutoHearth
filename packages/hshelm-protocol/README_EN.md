@@ -14,4 +14,4 @@ MIT-licensed canonical protocol package shared by `hshelm-operator`, `hshelm-str
 
 ## License
 
-Licensed under the [MIT License](../../LICENSE).
+Licensed under the [MIT License](LICENSE).

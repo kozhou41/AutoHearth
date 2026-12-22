@@ -86,6 +86,9 @@ class DraftCandidateEval:
     fit_notes: tuple[str, ...] = ()
     class_rank: Optional[int] = None
     reason: str = ""
+    package_mean_score: Optional[float] = None
+    win_rate_metric: str = "drawn"  # "drawn" | "deck" | "class" | "none"
+    data_source_note: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -105,6 +108,9 @@ class DraftCandidateEval:
             "fit_notes": list(self.fit_notes),
             "class_rank": int(self.class_rank) if self.class_rank is not None else None,
             "reason": self.reason,
+            "package_mean_score": round(float(self.package_mean_score), 2) if self.package_mean_score is not None else None,
+            "win_rate_metric": self.win_rate_metric,
+            "data_source_note": self.data_source_note,
         }
 
 
@@ -121,7 +127,7 @@ class DraftObservation:
     candidates: tuple[DraftCandidate, ...] = ()
     wins: int = 0
     losses: int = 0
-    redraft_cuts_remaining: int = 0
+    redraft_cuts_remaining: Optional[int] = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -135,7 +141,7 @@ class DraftObservation:
             "candidates": [c.to_dict() for c in self.candidates],
             "wins": int(self.wins),
             "losses": int(self.losses),
-            "redraft_cuts_remaining": int(self.redraft_cuts_remaining),
+            "redraft_cuts_remaining": int(self.redraft_cuts_remaining) if self.redraft_cuts_remaining is not None else 0,
             "metadata": dict(self.metadata),
         }
 

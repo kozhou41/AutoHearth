@@ -253,6 +253,8 @@ class RecommendationFlow:
         # 本地待确认动作的重试计数（跨 pending 清空后仍保留，最多 max 次）。
         self._local_retry_key = None
         self._local_retry_count = 0
+        # 重试退避：上次未确认后，最早到这个时刻（monotonic）才重新出手。
+        self._local_retry_not_before = 0.0
         # 回溯（RESET_GAME）次数：递增时必须重置已消费/拉黑/待确认/手牌基线，
         # 避免同回合复用旧实体 id 的二次发现被 already_consumed 永久卡死。
         self._seen_reset_count = 0
@@ -372,6 +374,7 @@ class RecommendationFlow:
         self._locked_box_slot_hit_at = None
         self._local_retry_key = None
         self._local_retry_count = 0
+        self._local_retry_not_before = 0.0
         self._clear_pending()
         self._clear_waiting()
         # 回溯重建快照时会重新为手牌写入 ZONE=HAND，重置手牌计数基线避免误触发「抽到 N 张牌」延时。
@@ -788,6 +791,23 @@ class RecommendationFlow:
         return fallback
 
     # ------------------------------------------------------------ 本地策略路径
+    def _wait_local_retry_backoff(self) -> bool:
+        """分段睡到重试退避截止（可被停止信号打断）。返回 False 表示期间收到停止。"""
+        while True:
+            if self.stopped():
+                return False
+            remaining = self._local_retry_not_before - self.clock()
+            if remaining <= 0:
+                break
+            clock_before = self.clock()
+            wall_before = time.monotonic()
+            self.sleep(min(remaining, 0.25))
+            # 空 sleep 替身既不推进时钟也不消耗真实时间：直接结束等待，避免死循环
+            if self.clock() == clock_before and time.monotonic() - wall_before < 0.01:
+                break
+        self._local_retry_not_before = 0.0
+        return True
+
     def _run_local_step(self, state, revision, allowed_action_kinds,
                         planner=None):
         """本地卡组策略：search 出整回合最优，执行首步；不读推荐面板。
@@ -809,17 +829,28 @@ class RecommendationFlow:
             )
             if confirmed:
                 print(f"[操作确认] {pending.instruction}")
+                self._local_retry_key = None
+                self._local_retry_count = 0
+                self._local_retry_not_before = 0.0
                 self._clear_pending()
             elif self.pending_timeout > 0 and self.clock() >= pending.deadline:
                 if pending.attempts < self.max_pending_retries:
-                    # 点击没被客户端处理：解除消费标记，下一步重新搜索并重击。
+                    # 点击没被客户端处理：解除消费标记，等动画窗口过去后再重新搜索并重击。
                     self._local_retry_key = (
                         pending.turn_number, pending.instruction)
                     self._local_retry_count = pending.attempts + 1
+                    # 退避：死亡/复生/战吼等客户端动画可持续十几秒，期间输入会被整段吞掉；
+                    # 立刻重击只会连续撞在同一个动画窗口里（见 #28：英雄攻击 3 次重试
+                    # 全部落在 18:54:18–18:54:34，而客户端到 18:54:37 才恢复响应）。
+                    backoff = min(
+                        self.pending_timeout * (2 ** self._local_retry_count),
+                        max(self.pending_timeout * 4, 10.0),
+                    )
+                    self._local_retry_not_before = self.clock() + backoff
                     self.consumed.discard(self._pending_consumed_key(pending))
                     self._announce(
                         f"[SYS] 动作 {self.pending_timeout:.0f}s 未确认，"
-                        f"重新执行（第 {self._local_retry_count} 次）")
+                        f"{backoff:.0f}s 后重新执行（第 {self._local_retry_count} 次）")
                     self._clear_pending()
                     return FlowStepResult(
                         FlowStepStatus.OBSERVE, "awaiting_action_confirmation")
@@ -829,6 +860,7 @@ class RecommendationFlow:
                     self._blocked_local_actions.add(pending.action_identity)
                 self._local_retry_key = None
                 self._local_retry_count = 0
+                self._local_retry_not_before = 0.0
                 self.consumed.discard(self._pending_consumed_key(pending))
                 self._announce(
                     f"[SYS] 动作连续 {pending.attempts + 1} 次未确认，"
@@ -839,7 +871,22 @@ class RecommendationFlow:
             else:
                 return FlowStepResult(
                     FlowStepStatus.OBSERVE, "awaiting_action_confirmation")
-        # 2) 搜索（把本回合的失败拉黑/预备实体/已动作信号带给搜索）。
+        # 2) 重试退避：上次动作未确认时先等到退避截止，期间只观察不重击。
+        if self._local_retry_not_before > 0.0:
+            if not self._wait_local_retry_backoff():
+                return FlowStepResult(FlowStepStatus.OBSERVE, "stopped")
+            if self.pending_action is not None:
+                return FlowStepResult(
+                    FlowStepStatus.OBSERVE, "awaiting_action_confirmation")
+            # 退避等待可能持续 6~12s：重读最新状态，避免基于过期盘面误规划或回合切换后误操作。
+            state, revision = self.state_supplier()
+            if (not getattr(state, "is_my_turn", False)
+                    and getattr(state, "discover_choice_count", None)
+                    not in (1, 2, 3, 4)):
+                self._local_retry_key = None
+                self._local_retry_count = 0
+                return FlowStepResult(FlowStepStatus.OBSERVE, "opponent_turn")
+        # 3) 搜索（把本回合的失败拉黑/预备实体/已动作信号带给搜索）。
         try:
             state.log_revision = revision
             state.blocked_action_keys = set(self._blocked_local_actions)
@@ -887,6 +934,7 @@ class RecommendationFlow:
         else:
             self._local_retry_key = None
             self._local_retry_count = 0
+            self._local_retry_not_before = 0.0
         fresh_state, fresh_revision = self._wait_for_hand_animation()
         if self.stopped():
             return FlowStepResult(FlowStepStatus.OBSERVE, "stopped")
@@ -916,7 +964,12 @@ class RecommendationFlow:
             if self.stopped():
                 return FlowStepResult(FlowStepStatus.OBSERVE, "stopped")
         print(f"[执行] {self._execution_text(adapted, chosen)}")
-        result = self.controller.execute(adapted.manual_action, fresh_state)
+        try:
+            # next_attempts>0 表示这是未确认后的重试：交给执行层换输入路径（点击-点击）。
+            result = self.controller.execute(
+                adapted.manual_action, fresh_state, retry_attempt=next_attempts)
+        except TypeError:
+            result = self.controller.execute(adapted.manual_action, fresh_state)
         if getattr(result, "cancelled", False):
             return FlowStepResult(FlowStepStatus.OBSERVE, "stopped")
         if not result.executed and not result.recovery_needed:

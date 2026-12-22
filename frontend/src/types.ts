@@ -148,6 +148,8 @@ export interface MacPermissionsState {
   platform?: string;
   accessibility: boolean;
   screen: boolean;
+  /** macOS 产品版本号（如 "27.3"），由桌面主进程通过 sw_vers 读取；非 macOS 为空。 */
+  macosVersion?: string;
 }
 
 export interface StatusSnapshot {
@@ -314,7 +316,7 @@ export interface ArenaBriefStatus {
         Partial<
           Pick<
             ArenaCandidateEvalItem,
-            'base_score' | 'curve_delta' | 'synergy_delta' | 'fit_notes' | 'class_rank' | 'package_cards' | 'cost' | 'source'
+            'base_score' | 'curve_delta' | 'synergy_delta' | 'fit_notes' | 'class_rank' | 'package_cards' | 'cost' | 'source' | 'win_rate_metric' | 'data_source_note'
           >
         >
     >;
@@ -350,6 +352,9 @@ export interface ArenaPublicStatsInfo {
   package_count: number;
   meta_period_id: number | null;
   selected_params?: string[];
+  data_arena_mode?: ArenaMode | null;
+  data_window_label?: string;
+  data_source_label?: string;
   updated_at: string | null;
   cache_age_hours: number | null;
   class_tiers: ArenaClassTierItem[];
@@ -373,6 +378,8 @@ export interface ArenaCandidateEvalItem {
   rarity: string;
   package_cards: ArenaPackageCardBrief[];
   base_winrate: number | null;
+  win_rate_metric?: 'drawn' | 'deck' | 'class' | 'none' | string;
+  data_source_note?: string;
   sample_games: number;
   base_score?: number | null;
   package_score: number | null;
@@ -393,6 +400,7 @@ export interface ArenaDraftDecisionView {
   chosen_name_zh: string;
   reason: string;
   degraded: boolean;
+  cut_card_ids?: string[];
   evaluations: ArenaCandidateEvalItem[];
 }
 

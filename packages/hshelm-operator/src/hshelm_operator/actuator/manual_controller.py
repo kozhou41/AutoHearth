@@ -608,44 +608,41 @@ class ClickExecutor:
         self._click_target(target, my_count, oppo_count)
 
     def attack(self, attacker, target, my_count, oppo_count,
-               hesitation_boxes=None):
+               hesitation_boxes=None, force_click=False):
         return self._safe_action(
             lambda: self._attack(
-                attacker, target, my_count, oppo_count, hesitation_boxes),
+                attacker, target, my_count, oppo_count,
+                hesitation_boxes=hesitation_boxes, force_click=force_click),
             skip_park=self._humanization_enabled(),
         )
 
+    @staticmethod
+    def _click_compat(fn, *args, opts=None):
+        """调用 click_driver 函数；旧实现/测试替身不认识的可选关键字时退回纯位置参数。"""
+        kwargs = {k: v for k, v in (opts or {}).items() if v not in (None, False)}
+        try:
+            return fn(*args, **kwargs)
+        except TypeError:
+            return fn(*args)
+
     def _attack(self, attacker, target, my_count, oppo_count,
-                hesitation_boxes=None):
+                hesitation_boxes=None, force_click=False):
+        opts = {"hesitation_boxes": hesitation_boxes, "force_click": force_click}
         if attacker.kind == "minion":
             if target.kind == "minion":
-                if hesitation_boxes:
-                    try:
-                        self.click.minion_beat_minion(
-                            attacker.index, my_count, target.index, oppo_count,
-                            hesitation_boxes=hesitation_boxes,
-                        )
-                    except TypeError:
-                        self.click.minion_beat_minion(
-                            attacker.index, my_count, target.index, oppo_count)
-                else:
-                    self.click.minion_beat_minion(
-                        attacker.index, my_count, target.index, oppo_count)
+                self._click_compat(
+                    self.click.minion_beat_minion,
+                    attacker.index, my_count, target.index, oppo_count, opts=opts)
             else:
-                self.click.minion_beat_hero(attacker.index, my_count)
+                self._click_compat(
+                    self.click.minion_beat_hero,
+                    attacker.index, my_count, opts=opts)
         elif target.kind == "minion":
-            if hesitation_boxes:
-                try:
-                    self.click.hero_beat_minion(
-                        target.index, oppo_count,
-                        hesitation_boxes=hesitation_boxes,
-                    )
-                except TypeError:
-                    self.click.hero_beat_minion(target.index, oppo_count)
-            else:
-                self.click.hero_beat_minion(target.index, oppo_count)
+            self._click_compat(
+                self.click.hero_beat_minion,
+                target.index, oppo_count, opts=opts)
         else:
-            self.click.hero_beat_hero()
+            self._click_compat(self.click.hero_beat_hero, opts=opts)
 
     def _humanization_enabled(self) -> bool:
         try:
@@ -1135,9 +1132,10 @@ class ManualController:
         except Exception:
             return 0.3
 
-    def execute(self, action: ManualAction, state) -> ActionExecutionResult:
+    def execute(self, action: ManualAction, state, *,
+                retry_attempt: int = 0) -> ActionExecutionResult:
         try:
-            return self._execute(action, state)
+            return self._execute(action, state, retry_attempt=retry_attempt)
         except ActionCancelled:
             self.output("已收到停止指令，鼠标动作立即中止。")
             return ActionExecutionResult(
@@ -1147,7 +1145,8 @@ class ManualController:
             self.output(message)
             return ActionExecutionResult(False, message, recovery_needed=True)
 
-    def _execute(self, action: ManualAction, state) -> ActionExecutionResult:
+    def _execute(self, action: ManualAction, state, *,
+                 retry_attempt: int = 0) -> ActionExecutionResult:
         if isinstance(action, RefreshAction):
             return ActionExecutionResult(False, "已刷新战局状态。")
         if not getattr(state, "is_my_turn", False):
@@ -1512,6 +1511,7 @@ class ManualController:
                         self._board_slot_count(state, "friendly"),
                         oppo_count,
                         hesitation_boxes=hesitation,
+                        force_click=retry_attempt > 0,
                     )
                 except TypeError:
                     self.executor.attack(
@@ -1521,12 +1521,23 @@ class ManualController:
                         oppo_count,
                     )
             else:
-                self.executor.attack(
-                    self._target_for_click(action.attacker, state),
-                    atk_target,
-                    self._board_slot_count(state, "friendly"),
-                    oppo_count,
-                )
+                # 未确认后的重试改走点击-点击路径：humanized 拖拽（macOS 恒走拖拽）
+                # 在死亡/复生/战吼动画期间发出的按下-移动-抬起会被客户端整段吞掉（#28）。
+                try:
+                    self.executor.attack(
+                        self._target_for_click(action.attacker, state),
+                        atk_target,
+                        self._board_slot_count(state, "friendly"),
+                        oppo_count,
+                        force_click=retry_attempt > 0,
+                    )
+                except TypeError:
+                    self.executor.attack(
+                        self._target_for_click(action.attacker, state),
+                        atk_target,
+                        self._board_slot_count(state, "friendly"),
+                        oppo_count,
+                    )
             return ActionExecutionResult(True, "已执行攻击。")
 
         if isinstance(action, EndTurnAction):

@@ -164,24 +164,49 @@ def decision_to_dict(decision: Optional[DraftDecision], catalog: Optional[CardCa
                 cost = int(meta["cost"])
             except (TypeError, ValueError):
                 cost = None
-        hero_cls = ev.card_id if decision.phase == "HERO_PICK" else str(meta.get("cardClass") or "")
+        if decision.phase == "HERO_PICK":
+            hero_cls = ev.card_id
+            hero_cls_zh = class_label(hero_cls) if hero_cls else ""
+        else:
+            raw_cls = str(meta.get("cardClass") or "").strip().upper()
+            raw_classes = meta.get("classes")
+            if isinstance(raw_classes, list) and len(raw_classes) >= 2:
+                norm_classes = [str(x).strip().upper() for x in raw_classes if str(x).strip()]
+                hero_cls = "/".join(norm_classes)
+                hero_cls_zh = " / ".join(class_label(c) for c in norm_classes)
+            elif raw_cls:
+                hero_cls = raw_cls
+                hero_cls_zh = class_label(raw_cls)
+            elif isinstance(raw_classes, list) and raw_classes:
+                hero_cls = str(raw_classes[0]).strip().upper()
+                hero_cls_zh = class_label(hero_cls) if hero_cls else ""
+            else:
+                hero_cls = ""
+                hero_cls_zh = ""
         card_type = "HERO" if decision.phase == "HERO_PICK" else str(meta.get("type") or "")
         base_wr = ev.drawn_win_rate if ev.drawn_win_rate is not None else ev.deck_win_rate
+        pkg_mean = (
+            round(ev.package_mean_score, 1)
+            if ev.package_mean_score is not None
+            else None
+        )
         evals_out.append(
             {
                 "slot": ev.slot,
                 "card_id": ev.card_id,
                 "name_zh": ev.name_zh or str(meta.get("name") or ev.card_id),
                 "hero_class": hero_cls,
-                "hero_class_zh": class_label(hero_cls) if hero_cls else "",
+                "hero_class_zh": hero_cls_zh,
                 "card_type": card_type,
                 "cost": cost,
                 "rarity": str(meta.get("rarity") or ""),
                 "package_cards": _pkg_names(ev.package_card_ids),
                 "base_winrate": base_wr,
+                "win_rate_metric": ev.win_rate_metric,
+                "data_source_note": ev.data_source_note,
                 "sample_games": ev.num_games,
                 "base_score": round(ev.base_score, 1),
-                "package_score": round(ev.base_score, 1) if decision.phase == "LEGENDARY_PACKAGE_PICK" else None,
+                "package_score": pkg_mean,
                 "curve_delta": round(ev.curve_delta, 1),
                 "synergy_delta": round(ev.synergy_delta, 1),
                 "final_score": round(ev.total_score, 1),
@@ -200,6 +225,7 @@ def decision_to_dict(decision: Optional[DraftDecision], catalog: Optional[CardCa
         "chosen_name_zh": decision.chosen_name_zh,
         "reason": decision.reason,
         "degraded": degraded,
+        "cut_card_ids": list(decision.cut_card_ids),
         "evaluations": evals_out,
     }
 
@@ -346,7 +372,7 @@ class ArenaAutomationRunner:
             snap = self.feed.snapshot(allow_network=False)
             if snap is None:
                 return ()
-            return tuple(snap.legendary_packages.get(key_card_id) or ())
+            return snap.lookup_package_ids(key_card_id)
         except Exception:
             return ()
 
@@ -713,6 +739,8 @@ class ArenaAutomationRunner:
         phase: DraftPhase,
         candidates: tuple[DraftCandidate, ...],
         log_snap: dict[str, Any],
+        *,
+        redraft_cuts_remaining: Optional[int] = None,
     ) -> DraftDecision:
         hero_cls = log_snap["hero_class"] or self._optimistic_hero_class
         drafted = tuple(log_snap["drafted_cards"])
@@ -726,6 +754,7 @@ class ArenaAutomationRunner:
             candidates=candidates,
             wins=int(log_snap["wins"]),
             losses=int(log_snap["losses"]),
+            redraft_cuts_remaining=redraft_cuts_remaining,
         )
         decision = self.strategy.decide_draft(obs)
         sig = (phase, tuple(c.card_id for c in candidates))
@@ -1465,11 +1494,25 @@ class ArenaAutomationRunner:
                         break
 
                     if not reached_30 and perc.candidates:
-                        decision = self._evaluate_candidates("REDRAFT_CUT", perc.candidates, log_snap)
-                        cut_cand = next(
-                            (c for c in perc.candidates if c.slot == decision.chosen_slot),
-                            perc.candidates[0],
+                        rem_cuts = max(0, 5 - redraft_cuts_done) if redraft_cuts_done > 0 else None
+                        decision = self._evaluate_candidates(
+                            "REDRAFT_CUT",
+                            perc.candidates,
+                            log_snap,
+                            redraft_cuts_remaining=rem_cuts,
                         )
+                        cut_cand = (
+                            next((c for c in perc.candidates if c.slot == decision.chosen_slot), None)
+                            if decision.chosen_slot >= 0
+                            else None
+                        )
+                        if cut_cand is None:
+                            self._stopped_reason = "redraft_cut_manual_needed"
+                            self._log(
+                                "WARN",
+                                f"[竞技场] 战败编辑套牌（35剔5）：目标剔除卡「{decision.chosen_name_zh or '未命中'}」当前不在可见列表中，已安全暂停防止误点。",
+                            )
+                            break
                         if cut_cand.click_point:
                             self._log(
                                 "INFO",

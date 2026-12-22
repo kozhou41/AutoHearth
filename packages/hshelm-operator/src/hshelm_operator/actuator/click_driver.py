@@ -1362,6 +1362,7 @@ def _humanized_interact_boxes(
     dst_box: Rect,
     *,
     hesitation_boxes=None,
+    allow_drag: bool = True,
 ) -> bool:
     """When humanization is enabled, mix drag and click-click; return True if handled."""
     cfg = _humanization_cfg()
@@ -1378,7 +1379,7 @@ def _humanized_interact_boxes(
             src_box,
             dst_box,
             button=Button.left,
-            allow_drag=True,
+            allow_drag=allow_drag,
             hesitation_targets=hesitation_boxes,
         )
     )
@@ -1439,14 +1440,16 @@ def drag_play_card_to_box(
     )
 
 
-def minion_beat_minion(mine_index, mine_number, oppo_index, oppo_num, *, hesitation_boxes=None):
+def minion_beat_minion(mine_index, mine_number, oppo_index, oppo_num, *,
+                       hesitation_boxes=None, force_click=False):
     if _humanized_interact_boxes(
         my_minion_box(mine_index, mine_number),
         oppo_minion_box(oppo_index, oppo_num),
         hesitation_boxes=hesitation_boxes,
+        allow_drag=not force_click,
     ):
         return
-    if _IS_MACOS:
+    if _IS_MACOS and not force_click:
         sx = 960 - (mine_number - 1) * 70 + mine_index * 140
         tx = 960 - (oppo_num - 1) * 70 + oppo_index * 140
         if _macos_drag_client_points((sx, 600), (tx, 400)):
@@ -1457,10 +1460,13 @@ def minion_beat_minion(mine_index, mine_number, oppo_index, oppo_num, *, hesitat
     _finish_attack()
 
 
-def minion_beat_hero(mine_index, mine_number):
-    if _humanized_interact_boxes(my_minion_box(mine_index, mine_number), OPPO_HERO_BOX):
+def minion_beat_hero(mine_index, mine_number, *, force_click=False):
+    if _humanized_interact_boxes(
+        my_minion_box(mine_index, mine_number), OPPO_HERO_BOX,
+        allow_drag=not force_click,
+    ):
         return
-    if _IS_MACOS:
+    if _IS_MACOS and not force_click:
         sx = 960 - (mine_number - 1) * 70 + mine_index * 140
         if _macos_drag_client_points((sx, 600), (960, 200)):
             _finish_attack()
@@ -1470,14 +1476,15 @@ def minion_beat_hero(mine_index, mine_number):
     _finish_attack()
 
 
-def hero_beat_minion(oppo_index, oppo_num, *, hesitation_boxes=None):
+def hero_beat_minion(oppo_index, oppo_num, *, hesitation_boxes=None, force_click=False):
     if _humanized_interact_boxes(
         MY_HERO_BOX,
         oppo_minion_box(oppo_index, oppo_num),
         hesitation_boxes=hesitation_boxes,
+        allow_drag=not force_click,
     ):
         return
-    if _IS_MACOS:
+    if _IS_MACOS and not force_click:
         tx = 960 - (oppo_num - 1) * 70 + oppo_index * 140
         if _macos_drag_client_points((960, 850), (tx, 400)):
             _finish_attack()
@@ -1487,10 +1494,10 @@ def hero_beat_minion(oppo_index, oppo_num, *, hesitation_boxes=None):
     _finish_attack()
 
 
-def hero_beat_hero():
-    if _humanized_interact_boxes(MY_HERO_BOX, OPPO_HERO_BOX):
+def hero_beat_hero(*, force_click=False):
+    if _humanized_interact_boxes(MY_HERO_BOX, OPPO_HERO_BOX, allow_drag=not force_click):
         return
-    if _IS_MACOS:
+    if _IS_MACOS and not force_click:
         if _macos_drag_client_points((960, 850), (960, 200)):
             _finish_attack()
             return

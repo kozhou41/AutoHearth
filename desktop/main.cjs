@@ -36,6 +36,33 @@ const {
 const IS_MAC = process.platform === 'darwin';
 const IS_WIN = process.platform === 'win32';
 
+// macOS 27 起「辅助功能」被拆成 Accessibility（仅 Apple 特批辅助技术，用户不能手动添加）
+// 与「系统与应用保护覆盖（System & App Protection Override）」；旧 Privacy_Accessibility URL
+// 在 27.3 上会跳到没有 +/- 的功能页，用户找不到自己的 App。
+// 注意：这些常量必须放在模块顶层 —— IPC handler（collectMacPermissionState / hs:request-mac-permission
+// 等）也在模块顶层调用它们，放在 createMainWindow() 函数作用域里会导致 ReferenceError。
+const macOSProductVersion = (() => {
+  if (!IS_MAC) return '';
+  try {
+    return String(execFileSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8' })).trim();
+  } catch {
+    return '';
+  }
+})();
+const macOSMajorVersion = (() => {
+  const major = parseInt(macOSProductVersion.split('.')[0], 10);
+  return Number.isFinite(major) ? major : 0;
+})();
+const MACOS27_PRIVACY_URL = 'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension';
+const macAccessibilitySettingsUrl = () => (
+  macOSMajorVersion >= 27
+    ? MACOS27_PRIVACY_URL
+    : 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+);
+const macScreenSettingsUrl = () => (
+  'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
+);
+
 if (IS_WIN) {
   app.setAppUserModelId('com.hearthstonehelm.desktop');
 }
@@ -1484,8 +1511,18 @@ ipcMain.handle('hs:open-env-wizard', async () => {
   return { ok: IS_MAC };
 });
 
-ipcMain.handle('hs:check-mac-permissions', async () => {
-  if (!IS_MAC) return { platform: process.platform, accessibility: true, screen: true };
+// Electron 的 systemPreferences 判定与引擎侧 CGPreflight（真正发点击/截图的进程）在 macOS 27 上
+// 可能不一致：27.3 实测屏幕录制开关已是 ON，重启后 getMediaAccessStatus('screen') 仍非 granted，
+// 而后端 CGPreflightScreenCaptureAccess 已放行。两边取并集，任一判定已授权即视为已授权。
+async function collectMacPermissionState() {
+  const state = {
+    platform: process.platform,
+    accessibility: true,
+    screen: true,
+    macosVersion: '',
+  };
+  if (!IS_MAC) return state;
+  state.macosVersion = macOSProductVersion;
   let accessibility = false;
   let screen = false;
   try {
@@ -1498,8 +1535,24 @@ ipcMain.handle('hs:check-mac-permissions', async () => {
   } catch {
     screen = false;
   }
-  return { platform: process.platform, accessibility, screen };
-});
+  try {
+    if (rpcBridge.isRunning()) {
+      const resp = await rpcBridge.request({ method: 'GET', path: '/api/macos/permissions', timeoutMs: 800 });
+      const perms = resp && resp.ok && resp.data && resp.data.permissions;
+      if (perms) {
+        accessibility = accessibility || Boolean(perms.accessibility);
+        screen = screen || Boolean(perms.screen);
+      }
+    }
+  } catch {
+    // 引擎尚未就绪时退回 Electron 自身判定
+  }
+  state.accessibility = accessibility;
+  state.screen = screen;
+  return state;
+}
+
+ipcMain.handle('hs:check-mac-permissions', async () => collectMacPermissionState());
 
 ipcMain.handle('hs:request-mac-permission', async (_event, kind) => {
   if (!IS_MAC) return { ok: true, accessibility: true, screen: true };
@@ -1511,7 +1564,7 @@ ipcMain.handle('hs:request-mac-permission', async (_event, kind) => {
       // ignore
     }
     try {
-      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
+      await shell.openExternal(macAccessibilitySettingsUrl());
     } catch {
       // ignore
     }
@@ -1523,16 +1576,12 @@ ipcMain.handle('hs:request-mac-permission', async (_event, kind) => {
       // ignore
     }
     try {
-      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
+      await shell.openExternal(macScreenSettingsUrl());
     } catch {
       // ignore
     }
   }
-  return {
-    ok: true,
-    accessibility: Boolean(systemPreferences.isTrustedAccessibilityClient(false)),
-    screen: systemPreferences.getMediaAccessStatus('screen') === 'granted',
-  };
+  return { ok: true, ...(await collectMacPermissionState()) };
 });
 
 async function triggerSoftwareRenderRelaunch(enableSoftware) {

@@ -287,6 +287,8 @@ def arena_brief_snapshot() -> dict[str, Any]:
                     "package_cards": list(ev.get("package_cards") or ()),
                     "cost": ev.get("cost"),
                     "source": ev.get("source") or "public_stats",
+                    "win_rate_metric": ev.get("win_rate_metric") or "drawn",
+                    "data_source_note": ev.get("data_source_note") or "",
                 }
                 for ev in evaluated
             ],
