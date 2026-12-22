@@ -36,6 +36,33 @@ const {
 const IS_MAC = process.platform === 'darwin';
 const IS_WIN = process.platform === 'win32';
 
+// macOS 27 起「辅助功能」被拆成 Accessibility（仅 Apple 特批辅助技术，用户不能手动添加）
+// 与「系统与应用保护覆盖（System & App Protection Override）」；旧 Privacy_Accessibility URL
+// 在 27.3 上会跳到没有 +/- 的功能页，用户找不到自己的 App。
+// 注意：这些常量必须放在模块顶层 —— IPC handler（collectMacPermissionState / hs:request-mac-permission
+// 等）也在模块顶层调用它们，放在 createMainWindow() 函数作用域里会导致 ReferenceError。
+const macOSProductVersion = (() => {
+  if (!IS_MAC) return '';
+  try {
+    return String(execFileSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8' })).trim();
+  } catch {
+    return '';
+  }
+})();
+const macOSMajorVersion = (() => {
+  const major = parseInt(macOSProductVersion.split('.')[0], 10);
+  return Number.isFinite(major) ? major : 0;
+})();
+const MACOS27_PRIVACY_URL = 'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension';
+const macAccessibilitySettingsUrl = () => (
+  macOSMajorVersion >= 27
+    ? MACOS27_PRIVACY_URL
+    : 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+);
+const macScreenSettingsUrl = () => (
+  'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
+);
+
 if (IS_WIN) {
   app.setAppUserModelId('com.hearthstonehelm.desktop');
 }
@@ -1329,31 +1356,6 @@ async function createMainWindow() {
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
-
-  const macOSProductVersion = (() => {
-    if (!IS_MAC) return '';
-    try {
-      return String(execFileSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8' })).trim();
-    } catch {
-      return '';
-    }
-  })();
-  const macOSMajorVersion = (() => {
-    const major = parseInt(macOSProductVersion.split('.')[0], 10);
-    return Number.isFinite(major) ? major : 0;
-  })();
-  // macOS 27 起「辅助功能」被拆成 Accessibility（仅 Apple 特批辅助技术，用户不能手动添加）
-  // 与「系统与应用保护覆盖（System & App Protection Override）」；旧 Privacy_Accessibility URL
-  // 在 27.3 上会跳到没有 +/- 的功能页，用户找不到自己的 App。
-  const MACOS27_PRIVACY_URL = 'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension';
-  const macAccessibilitySettingsUrl = () => (
-    macOSMajorVersion >= 27
-      ? MACOS27_PRIVACY_URL
-      : 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
-  );
-  const macScreenSettingsUrl = () => (
-    'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
-  );
 
   const checkMacPermissionsSync = () => {
     if (!IS_MAC) return { accessibility: true, screen: true };
