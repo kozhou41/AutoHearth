@@ -172,7 +172,7 @@
     "portable": {
       "artifactName": "HearthStoneHelm-Portable-${version}-win-x64.exe",
       "requestExecutionLevel": "user",
-      "unpackDirName": false
+      "unpackDirName": "HearthStoneHelm-portable"
     },
     "directories": {
       "output": "release"

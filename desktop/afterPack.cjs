@@ -65,22 +65,41 @@ function verifyBundle(resources) {
   }
 }
 
+function isMachO(file) {
+  const header = Buffer.alloc(4);
+  const fd = fs.openSync(file, 'r');
+  try {
+    fs.readSync(fd, header, 0, 4, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return ['cffaedfe', 'cafebabe', 'cafebabf'].includes(header.toString('hex'));
+}
+
 function signRuntime(runtime, args) {
   for (const entry of fs.readdirSync(runtime, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile()) continue;
     const file = path.join(entry.parentPath, entry.name);
     if (!/\.(so|dylib)$/.test(file) && !(fs.statSync(file).mode & 0o111)) continue;
-    const header = Buffer.alloc(4);
-    const fd = fs.openSync(file, 'r');
-    try {
-      fs.readSync(fd, header, 0, 4, 0);
-    } finally {
-      fs.closeSync(fd);
-    }
-    if (!['cffaedfe', 'cafebabe', 'cafebabf'].includes(header.toString('hex'))) continue;
+    if (!isMachO(file)) continue;
     const options = path.basename(file) === 'dotnet'
       ? ['--entitlements', path.join(__dirname, 'runtime-entitlements.plist')] : [];
     execFileSync('codesign', [...args, ...options, file]);
+  }
+}
+
+function signRuntimeExecutables(runtime, args) {
+  const candidates = [
+    path.join(runtime, 'python', 'bin', 'python3'),
+    path.join(runtime, 'dotnet', 'dotnet'),
+  ];
+  const seen = new Set();
+  for (const cand of candidates) {
+    if (!fs.existsSync(cand)) continue;
+    const real = fs.realpathSync(cand);
+    if (seen.has(real) || !fs.statSync(real).isFile() || !isMachO(real)) continue;
+    seen.add(real);
+    execFileSync('codesign', [...args, real]);
   }
 }
 
@@ -118,7 +137,11 @@ exports.default = async function afterPack(context) {
   if (useHardenedRuntime) {
     args.push('--options', 'runtime', '--timestamp');
   }
-  if (useHardenedRuntime) signRuntime(path.join(resources, 'runtime'), args);
+  if (useHardenedRuntime) {
+    signRuntime(path.join(resources, 'runtime'), args);
+  } else if (identity && identity !== '-') {
+    signRuntimeExecutables(path.join(resources, 'runtime'), args);
+  }
   args.push('--deep', appPath);
 
   console.log(`[afterPack] codesign (${identity}) -> ${appPath}`);

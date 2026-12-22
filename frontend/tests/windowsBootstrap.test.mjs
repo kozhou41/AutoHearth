@@ -119,3 +119,53 @@ test('buildWindowsBootstrapPsCommand guards against Store alias 9009 and embeds 
   assert.match(decoded, /scripts\\env_bootstrap\.py/);
   assert.match(decoded, /pypi\.tuna\.tsinghua\.edu\.cn\/simple\/uv\//);
 });
+
+test('Windows portable NSIS patch eliminates redundant CopyFiles pass, caches by SHA-512 hash, and stays synced with pnpm-lock.yaml', () => {
+  const fs = require('node:fs');
+  const crypto = require('node:crypto');
+  const desktopDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../desktop');
+  const pkg = JSON.parse(fs.readFileSync(path.join(desktopDir, 'package.json'), 'utf8'));
+  const patchRel = pkg?.pnpm?.patchedDependencies?.['app-builder-lib@25.1.8'];
+  assert.equal(patchRel, 'patches/app-builder-lib@25.1.8.patch');
+  assert.equal(pkg?.build?.portable?.requestExecutionLevel, 'user');
+  assert.equal(pkg?.build?.portable?.unpackDirName, 'HearthStoneHelm-portable');
+
+  const patchText = fs.readFileSync(path.join(desktopDir, patchRel), 'utf8');
+  // 1. Direct 7z extraction without $PLUGINSDIR\7z-out -> CopyFiles double-write
+  assert.match(patchText, /\+!define PORTABLE_DIRECT_EXTRACT/);
+  assert.match(patchText, /\+!macro extractDirect7za FILE/);
+  assert.match(patchText, /\+\s*Nsis7z::ExtractWithDetails "\$\{FILE\}"/);
+  assert.match(patchText, /\+\s*Delete "\$\{FILE\}"/);
+
+  // 2. Persistent hash-verified cache under $LOCALAPPDATA with silent warm start & lock fallback
+  assert.match(patchText, /\$LOCALAPPDATA\\\$\{UNPACK_DIR_NAME\}/);
+  assert.match(patchText, /\$\{APP_64_HASH\}/);
+  assert.match(patchText, /\.portable-ready/);
+  assert.match(patchText, /SetSilent silent/);
+  assert.match(patchText, /\$\{If\} \$keepPortableCache != "1"/);
+
+  // 3. Verify pnpm@8 base32-MD5 patch_hash in desktop/pnpm-lock.yaml matches the patch file byte-for-byte
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
+  const digest = crypto.createHash('md5').update(patchText.replace(/\r\n/g, '\n')).digest();
+  let bits = 0;
+  let val = 0;
+  let expectedHash = '';
+  for (const byte of digest) {
+    val = (val << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      expectedHash += alphabet[(val >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) {
+    expectedHash += alphabet[(val << (5 - bits)) & 31];
+  }
+  const lockfile = fs.readFileSync(path.join(desktopDir, 'pnpm-lock.yaml'), 'utf8');
+  assert.match(lockfile, new RegExp(`hash: ${expectedHash}\\b`));
+  const allPatchHashes = [...lockfile.matchAll(/patch_hash=([a-z2-7]+)/g)].map((m) => m[1]);
+  assert.equal(allPatchHashes.length, 4);
+  for (const h of allPatchHashes) {
+    assert.equal(h, expectedHash);
+  }
+});
