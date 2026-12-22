@@ -228,6 +228,20 @@ def live_services_snapshot(cfg: dict[str, Any], hotkey_ok: bool) -> list[dict[st
     return list(items)
 
 
+def _macos_major_version() -> int:
+    try:
+        import platform as _platform
+
+        return int((_platform.mac_ver()[0] or "0").split(".")[0])
+    except Exception:
+        return 0
+
+
+def api_macos_permissions() -> dict[str, Any]:
+    """轻量查询：返回引擎侧（CGPreflight）实时权限判定，供桌面端与 Electron 判定取并集。"""
+    return {"ok": True, "permissions": live_permissions_snapshot()}
+
+
 def api_macos_request_permissions(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     if sys.platform != "darwin":
         return {"ok": False, "error": "仅适用于 macOS"}
@@ -243,22 +257,35 @@ def api_macos_request_permissions(body: Optional[dict[str, Any]] = None) -> dict
             Quartz.CGRequestScreenCaptureAccess()
     except Exception:
         pass
-    pane_url = (
-        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-        if kind == "screen"
-        else "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-    )
+    if _macos_major_version() >= 27:
+        # macOS 27 起「辅助功能」拆出「系统与应用保护覆盖」，旧 Privacy_Accessibility 页没有 +/-
+        pane_url = (
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            if kind == "screen"
+            else "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
+        )
+        msg = (
+            "已打开「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」，请开启 HearthStoneHelm。"
+            if kind == "screen"
+            else "已打开「系统设置 → 隐私与安全性」，请进入「系统与应用保护覆盖（System & App Protection Override）」添加 HearthStoneHelm 并选择 Override System Protections。"
+        )
+    else:
+        pane_url = (
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            if kind == "screen"
+            else "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        )
+        msg = (
+            "已打开「系统设置 → 隐私与安全性 → 录屏与系统录音」，请勾选开启权限。"
+            if kind == "screen"
+            else "已打开「系统设置 → 隐私与安全性 → 辅助功能」，请勾选开启权限。"
+            if kind == "accessibility"
+            else "已唤起 macOS 隐私与安全性权限面板，请勾选开启「辅助功能」与「录屏」权限。"
+        )
     try:
         subprocess.Popen(["open", pane_url], close_fds=True)
     except Exception:
         pass
-    msg = (
-        "已打开「系统设置 → 隐私与安全性 → 录屏与系统录音」，请勾选开启权限。"
-        if kind == "screen"
-        else "已打开「系统设置 → 隐私与安全性 → 辅助功能」，请勾选开启权限。"
-        if kind == "accessibility"
-        else "已唤起 macOS 隐私与安全性权限面板，请勾选开启「辅助功能」与「录屏」权限。"
-    )
     return {"ok": True, "message": msg, "permissions": live_permissions_snapshot()}
 
 

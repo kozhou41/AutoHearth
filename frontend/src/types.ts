@@ -148,6 +148,8 @@ export interface MacPermissionsState {
   platform?: string;
   accessibility: boolean;
   screen: boolean;
+  /** macOS 产品版本号（如 "27.3"），由桌面主进程通过 sw_vers 读取；非 macOS 为空。 */
+  macosVersion?: string;
 }
 
 export interface StatusSnapshot {

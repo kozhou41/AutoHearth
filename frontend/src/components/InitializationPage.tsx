@@ -3,16 +3,47 @@ import { App, Button, Space, Typography } from 'antd';
 import { ArrowSquareOut, CheckCircle, CursorClick, MonitorPlay, ShieldCheck } from '@phosphor-icons/react';
 import type { MacPermissionsState } from '../types';
 
-const permissions = [
-  { key: 'accessibility', title: '辅助功能', description: '允许炉石星舵在游戏窗口中点击和使用快捷键。', Icon: CursorClick },
-  { key: 'screen', title: '屏幕录制', description: '读取游戏画面，识别按钮、卡牌和对局状态。', Icon: MonitorPlay },
-] as const;
+interface PermissionRow {
+  key: 'accessibility' | 'screen';
+  title: string;
+  description: string;
+  Icon: typeof CursorClick;
+}
+
+// macOS 27 起「辅助功能」拆出「系统与应用保护覆盖（System & App Protection Override）」，
+// 旧的「辅助功能」页面不再允许手动添加 App，向导文案需按系统版本切换。
+function permissionRows(macOS27: boolean): PermissionRow[] {
+  if (macOS27) {
+    return [
+      {
+        key: 'accessibility',
+        title: '辅助功能（系统与应用保护覆盖）',
+        description:
+          'macOS 27 起在「系统设置 → 隐私与安全性 → 系统与应用保护覆盖」中授权：点 + 添加 HearthStoneHelm → Override System Protections → 逐条确认 → Allow。',
+        Icon: CursorClick,
+      },
+      {
+        key: 'screen',
+        title: '屏幕录制',
+        description:
+          '在「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中开启 HearthStoneHelm。若开关已开仍显示未授权：点列表下方 − 删除该条目，再用 + 重新添加（升级新版后授权仍绑定旧签名，系统不会自动刷新）。',
+        Icon: MonitorPlay,
+      },
+    ];
+  }
+  return [
+    { key: 'accessibility', title: '辅助功能', description: '允许炉石星舵在游戏窗口中点击和使用快捷键。', Icon: CursorClick },
+    { key: 'screen', title: '屏幕录制', description: '读取游戏画面，识别按钮、卡牌和对局状态。', Icon: MonitorPlay },
+  ];
+}
 
 export function InitializationPage({ onComplete }: { onComplete: (trainingOnly: boolean) => void }) {
   const { message } = App.useApp();
   const [state, setState] = useState<MacPermissionsState | null>(null);
   const [pending, setPending] = useState('');
   const ready = state?.accessibility && state.screen;
+  const macOS27 = parseInt(String(state?.macosVersion || '').split('.')[0], 10) >= 27;
+  const permissions = permissionRows(macOS27);
 
   useEffect(() => {
     let active = true;
@@ -74,7 +105,9 @@ export function InitializationPage({ onComplete }: { onComplete: (trainingOnly: 
       </div>
       {!ready && (
         <Typography.Paragraph type="secondary">
-          如果授权后状态没有变化，请按系统提示退出并重新打开应用。
+          {macOS27
+            ? '授权后无需手动重启：向导每 2 秒自动刷新。若多次刷新仍显示未授权，请先「−」删除旧条目再用「+」重新添加。'
+            : '如果授权后状态没有变化，请按系统提示退出并重新打开应用。'}
         </Typography.Paragraph>
       )}
       <Space wrap size={12}>

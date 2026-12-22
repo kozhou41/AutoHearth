@@ -514,18 +514,33 @@ def environment_items(config=None) -> list[dict]:
             perms = {"screen": False, "input": False}
         scr_ok = bool(perms.get("screen"))
         inp_ok = bool(perms.get("input"))
+        try:
+            import platform as _platform
+
+            mac_major = int((_platform.mac_ver()[0] or "0").split(".")[0])
+        except Exception:
+            mac_major = 0
+        if mac_major >= 27:
+            scr_hint = ("系统设置 → 隐私与安全性 → 屏幕与系统音频录制 → 打开 HearthStoneHelm。"
+                        "若开关已开仍显示未授权：点列表下方 − 删除该条目，再用 + 重新添加（升级后授权绑定旧签名）。")
+            inp_hint = ("系统设置 → 隐私与安全性 → 系统与应用保护覆盖（System & App Protection Override）"
+                        "→ + 添加 HearthStoneHelm → Override System Protections。"
+                        "macOS 27 起原「辅助功能」页面无法手动添加 App。")
+        else:
+            scr_hint = "系统设置 → 隐私与安全性 → 录屏与系统录音 → 勾选终端/IDE。"
+            inp_hint = "系统设置 → 隐私与安全性 → 辅助功能 → 勾选终端/IDE。"
         perm_items.append(_item(
             "macos-screen", "macOS 屏幕录制权限",
             STATUS_OK if scr_ok else STATUS_WARN,
             "已授权" if scr_ok else "当前进程未授权（在终端或打包 App 中运行前需开启）",
-            "" if scr_ok else "系统设置 → 隐私与安全性 → 录屏与系统录音 → 勾选终端/IDE。",
+            "" if scr_ok else scr_hint,
             False, "截屏识别界面与拼装面板",
         ))
         perm_items.append(_item(
             "macos-input", "macOS 辅助功能权限",
             STATUS_OK if inp_ok else STATUS_WARN,
             "已授权" if inp_ok else "当前进程未授权（发鼠标事件前需开启）",
-            "" if inp_ok else "系统设置 → 隐私与安全性 → 辅助功能 → 勾选终端/IDE。",
+            "" if inp_ok else inp_hint,
             False, "CoreGraphics 鼠标点击与拖拽",
         ))
     else:
