@@ -310,7 +310,7 @@ test('macOS match overlay recreates and re-attaches cleanly after hide so closin
     (name) => (name === 'electron' ? fakeElectron : req(name)),
     mod,
     mod.exports,
-    path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../desktop'),
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../desktop'),
     fakeProcess,
   );
 

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const {
@@ -123,7 +124,7 @@ test('buildWindowsBootstrapPsCommand guards against Store alias 9009 and embeds 
 test('Windows portable NSIS patch eliminates redundant CopyFiles pass, caches by SHA-512 hash, and stays synced with pnpm-lock.yaml', () => {
   const fs = require('node:fs');
   const crypto = require('node:crypto');
-  const desktopDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../desktop');
+  const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../desktop');
   const pkg = JSON.parse(fs.readFileSync(path.join(desktopDir, 'package.json'), 'utf8'));
   const patchRel = pkg?.pnpm?.patchedDependencies?.['app-builder-lib@25.1.8'];
   assert.equal(patchRel, 'patches/app-builder-lib@25.1.8.patch');
