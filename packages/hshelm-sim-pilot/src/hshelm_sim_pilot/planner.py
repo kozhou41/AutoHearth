@@ -120,7 +120,7 @@ _RE_RESET_BARE_PLAYER_UPDATING = re.compile(
     r"^FULL_ENTITY\s*-\s*Updating\s+([^\[\s].*?)\s+CardID=(\S*)\s*$"
 )
 _RE_RESET_BRACKET_UPDATING = re.compile(
-    r"^FULL_ENTITY\s*-\s*Updating\s+\[.*?\bid=(\d+)\b.*?\]\s+CardID=(\S*)\s*$"
+    r"^(?:FULL_ENTITY|SHOW_ENTITY|CHANGE_ENTITY)\s*-\s*Updating\s+(?:Entity=)?\[.*?\bid=(\d+)\b.*?\]\s+CardID=(\S*)\s*$"
 )
 _RE_CHOICE_CARD_REF = re.compile(
     r"GameState\.DebugPrintEntityChoices\(\)\s*-\s*Entities\[\d+\]=\[.*?\bid=(\d+)\b.*?\bcardId=([^\s\]]+)"
@@ -1103,6 +1103,7 @@ class HearthPilotPlanner:
             self._in_game_reset_block = False
             self._game_reset_block_depth = 0
             self._timeline_choice_cache.clear()
+            self._cached_follow_choice = None
             self._rewind_stale_cards = None
 
     def win_prob_percent(self) -> Optional[float]:
@@ -1189,8 +1190,9 @@ class HearthPilotPlanner:
                 self._tracker.options_id = None
                 self._tracker.current_entity = None
                 return
-            elif body.startswith("FULL_ENTITY"):
-                m_bare = _RE_RESET_BARE_PLAYER_UPDATING.match(body)
+            elif body.startswith(("FULL_ENTITY", "SHOW_ENTITY", "CHANGE_ENTITY")):
+                is_full_entity = body.startswith("FULL_ENTITY")
+                m_bare = _RE_RESET_BARE_PLAYER_UPDATING.match(body) if is_full_entity else None
                 if m_bare and not m_bare.group(1).startswith("ID="):
                     resolved_eid = self._resolve_bare_updating_entity_id(m_bare.group(1))
                     if resolved_eid is not None:
@@ -1199,17 +1201,41 @@ class HearthPilotPlanner:
                     m_br = _RE_RESET_BRACKET_UPDATING.match(body)
                     if m_br:
                         eid = int(m_br.group(1))
-                        if self._in_game_reset_block:
+                        restored = m_br.group(2)
+                        old = re.search(r"\bcardId=([^\s\]]+)", body)
+                        old_cid = old.group(1) if old else ""
+                        is_recycled = bool(restored and old_cid and old_cid != restored)
+                        # Pop stale entity state during GAME_RESET, or when a post-BLOCK_END
+                        # replayed FULL_ENTITY recycles an entity ID from the undone timeline.
+                        if is_full_entity and (self._in_game_reset_block or is_recycled):
                             self._tracker.entities.pop(eid, None)
                         # The bracket describes the old timeline. Only the trailing
                         # CardID describes the restored entity.
-                        restored = m_br.group(2)
-                        if self._rewind_stale_cards is not None and restored:
-                            old = re.search(r"\bcardId=([^\s\]]+)", body)
-                            if old and old.group(1) != restored:
-                                self._rewind_stale_cards[eid] = old.group(1)
+                        if self._rewind_stale_cards is not None:
+                            if is_recycled:
+                                self._rewind_stale_cards[eid] = old_cid
+                            elif restored and self._rewind_stale_cards.get(eid) == restored:
+                                self._rewind_stale_cards.pop(eid, None)
+            elif (
+                self._rewind_stale_cards is not None
+                and not self._in_game_reset_block
+                and body.startswith("TAG_CHANGE ")
+                and "tag=TURN " in body
+                and (
+                    "Entity=GameEntity " in body
+                    or f"Entity={int(self._tracker.game_entity_id or 1)} " in body
+                )
+            ):
+                self._rewind_stale_cards = None
         elif self._rewind_stale_cards is not None:
-            if "GameState.SendChoices()" in raw_line:
+            if (
+                "GameState.SendChoices()" in raw_line
+                or "GameState.SendOption()" in raw_line
+                or (
+                    "GameState.DebugPrintEntitiesChosen()" in raw_line
+                    and self._tracker.pending_choice is not None
+                )
+            ):
                 self._rewind_stale_cards = None
             elif "GameState.DebugPrintEntityChoices()" in raw_line:
                 # The first replayed offer can repeat the stale bracket even after
@@ -1506,7 +1532,7 @@ class HearthPilotPlanner:
     def _decide_rewind_timeline(
         self, state: Any, turn: int
     ) -> tuple[ActionKind, Optional[float]]:
-        """Evaluate whether to Keep (`TIME_000ta`) or Rewind (`TIME_000tb`) using neural board value."""
+        """Evaluate whether to Keep (`TIME_000ta`) or Rewind (`TIME_000tb`) using neural board value + lethal search."""
         choice_id = str(
             getattr(state, "general_choice_id", None)
             or (self._tracker.pending_choice or {}).get("id")
@@ -1540,20 +1566,21 @@ class HearthPilotPlanner:
 
         # A board value can miss a forced win. Search only before undoing,
         # reusing the result for clients that already evaluated via advise().
-        should_undo = keep_win is not None and pre_win is not None and pre_win - keep_win >= 6.0
+        should_undo = keep_win is not None and pre_win is not None and (pre_win - keep_win) >= 6.0
+        lethal_override = False
         if should_undo and search is None and hasattr(client, "advise"):
             try:
                 search = self._search_kept_timeline(client)
             except Exception as exc:
                 self._report(f"[HearthPilot] T{turn} 回溯斩杀复核失败，沿用胜率判断：{exc}")
         if should_undo and isinstance(search, dict) and search.get("ok") and search.get("lethal") is True:
-            self._report(f"[策略推荐] T{turn} 回溯复核找到斩杀线，保留当前时间线")
             keep_win = 100.0
             should_undo = False
+            lethal_override = True
 
         if should_undo:
             decision = ActionKind.TIMELINE_UNDO
-            print(
+            self._report(
                 f"[策略推荐] T{turn} 回溯评估：当前结果胜率 {keep_win:.1f}% 低于出牌预期 {pre_win:.1f}% "
                 "→ 选择「回溯时间线」重新结算！"
             )
@@ -1563,9 +1590,14 @@ class HearthPilotPlanner:
             if keep_win is not None:
                 self._last_win_prob = keep_win
                 self._last_win_prob_turn = turn
-                print(
-                    f"[策略推荐] T{turn} 回溯评估：当前结果胜率 {keep_win:.1f}% → 选择「维持时间线」保留结果"
-                )
+                if lethal_override:
+                    self._report(
+                        f"[策略推荐] T{turn} 回溯复核找到斩杀线（胜率 100.0% 🔥斩杀线）→ 选择「维持时间线」保留结果"
+                    )
+                else:
+                    self._report(
+                        f"[策略推荐] T{turn} 回溯评估：当前结果胜率 {keep_win:.1f}% → 选择「维持时间线」保留结果"
+                    )
             eff_win = keep_win if keep_win is not None else pre_win
 
         self._timeline_choice_cache[cache_key] = (decision, eff_win)

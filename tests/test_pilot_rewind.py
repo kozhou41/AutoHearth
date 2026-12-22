@@ -19,6 +19,7 @@ from hshelm_sim_pilot.planner import HearthPilotPlanner
 )
 def test_rewind_checks_for_lethal_only_before_undo(board_win, lethal, expected):
     searches = []
+    reports = []
 
     def advise(req):
         searches.append(req)
@@ -31,7 +32,11 @@ def test_rewind_checks_for_lethal_only_before_undo(board_win, lethal, expected):
         predict_winrate=lambda req: {"ok": True, "winProb": board_win},
         advise=advise,
     )
-    planner = HearthPilotPlanner(client=client, respect_wall_timers=False)
+    planner = HearthPilotPlanner(
+        client=client,
+        respect_wall_timers=False,
+        report=reports.append,
+    )
     planner._tracker.build_winrate_request = lambda: {"type": "winrate"}
     planner._tracker.build_advise_request = lambda: {"type": "advise", "pendingChoice": True}
     planner._last_win_prob = 99.98
@@ -45,6 +50,10 @@ def test_rewind_checks_for_lethal_only_before_undo(board_win, lethal, expected):
         assert searches[0]["pendingChoice"] is False
     if lethal:
         assert decision[1] == planner.win_prob_for_turn(15) == 100.0
+        # Emit a single clean recommendation report instead of duplicate lines.
+        rec_lines = [line for line in reports if line.startswith("[策略推荐]")]
+        assert len(rec_lines) == 1
+        assert "斩杀线" in rec_lines[0]
 
 
 def test_rewind_reuses_advise_only_result():
