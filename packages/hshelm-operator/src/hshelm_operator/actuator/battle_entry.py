@@ -581,17 +581,59 @@ def identify(frame_bgr, config=None) -> dict:
         result["state"] = "main_menu"
     else:
         # macOS Apple Vision OCR 兜底：未学习模板或 macOS 字体微差时靠中文标题识别
+        import re as _re
         import sys
         if sys.platform == "darwin":
             try:
                 from hshelm_operator.core.adapters.platform.macos import vision_ocr_lines
                 ocr_hits = vision_ocr_lines(frame, min_confidence=0.45)
                 joined = "".join("".join(t.split()) for t, _, _ in ocr_hits)
-                if "选择套牌" in joined or ("开始" in joined and slots_found >= 1):
+                _splash_kws = (
+                    "健康游戏忠告", "抵制不良游戏", "拒绝盗版游戏", "注意自我保护",
+                    "谨防受骗上当", "适度游戏益脑", "沉迷游戏伤身", "合理安排时间",
+                    "享受健康生活", "健康准则", "行为准则", "出版物号", "版署批号",
+                    "出版单位", "审批文号", "著作权人", "适龄提示", "正在加载", "正在登录",
+                )
+                if (
+                    any(kw in joined for kw in _splash_kws)
+                    or "点击开始" in joined
+                    or "點擊開始" in joined
+                ) and "传统对战" not in joined:
+                    result["note"] = "炉石启动加载 / 健康游戏忠告界面，等待进入主界面"
+                    return result
+                joined_no_splash_start = joined.replace("点击开始", "").replace("點擊開始", "")
+                is_arena_draft_screen = (
+                    any(
+                        k in joined
+                        for k in (
+                            "构筑套牌",
+                            "为你的套牌选择",
+                            "传说团队",
+                            "选择一张",
+                            "选一张",
+                            "选择英雄",
+                            "做好准备",
+                            "当前奖励等级",
+                            "查看套牌",
+                        )
+                    )
+                    or bool(_re.search(r"(?<![0-9])\d{1,2}/30(?![0-9])", joined))
+                )
+                has_standalone_start = any(
+                    "".join(t.split()) in ("开始", "開始", "开始对战", "Play")
+                    for t, _c, _q in ocr_hits
+                )
+                if not is_arena_draft_screen and (
+                    "选择套牌" in joined or (has_standalone_start and slots_found >= 1)
+                ):
                     result["state"] = "deck_select"
                     result["note"] = "Apple Vision OCR 识别到选择套牌界面"
                     return result
-                if "传统对战" in joined or "炉石传说" in joined:
+                has_menu_buttons = (
+                    "传统对战" in joined
+                    or ("酒馆战棋" in joined and any(k in joined for k in ("竞技模式", "其他模式", "其它模式", "乱斗模式")))
+                )
+                if has_menu_buttons:
                     for txt, _conf, quad in ocr_hits:
                         if "传统对战" in "".join(txt.split()):
                             cx = int(round((quad[0][0] + quad[2][0]) * 0.5))

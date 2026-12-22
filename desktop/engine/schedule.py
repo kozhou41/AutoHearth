@@ -10,7 +10,7 @@ from typing import Any, Optional
 from hshelm_operator.perception import config as cfg_mod
 from hshelm_operator.perception import hs_logging
 
-from . import automation, resident, state
+from . import arena, automation, resident, state
 
 RESIDENT_SCHEDULE_START_TIMEOUT_SECONDS = 600.0
 RESIDENT_SCHEDULE_START_POLL_SECONDS = 0.5
@@ -110,10 +110,12 @@ def _start_at_window() -> bool:
 
 def _schedule_worker(start_dt: datetime, end_dt: Optional[datetime]) -> None:
     try:
-        while datetime.now() < start_dt:
+        while True:
             with state.CTRL.lock:
                 if state.CTRL.schedule.get("start") != start_dt:
                     return
+                if datetime.now() >= start_dt:
+                    break
             time.sleep(0.5)
         if not _start_at_window():
             return
@@ -152,6 +154,8 @@ def _schedule_worker(start_dt: datetime, end_dt: Optional[datetime]) -> None:
 
 
 def api_schedule(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    if arena.is_arena_busy():
+        return {"ok": False, "error": "请先停止竞技场任务，再设置定时任务。"}
     if state.CTRL.advisor is not None:
         return {"ok": False, "error": state.CLOSE_ADVISOR_ERROR}
     body = body or {}
@@ -184,7 +188,7 @@ def api_schedule(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     if end_dt is not None and end_dt <= start_dt:
         return {"ok": False, "error": "结束时间必须晚于开始时间。"}
     with state.CTRL.lock:
-        if state.CTRL.automation_thread is not None:
+        if arena.is_arena_busy() or state.CTRL.automation_thread is not None:
             return {"ok": False, "error": "自动化运行中，请先停止后再设置定时任务。"}
         if state.CTRL.advisor is not None:
             return {"ok": False, "error": state.CLOSE_ADVISOR_ERROR}

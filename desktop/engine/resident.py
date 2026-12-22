@@ -478,8 +478,12 @@ def will_act() -> bool:
 
 
 def _schedule_hold() -> Optional[str]:
+    from . import arena
+
     try:
         with state.CTRL.lock:
+            if arena.is_arena_busy():
+                return "竞技场任务运行中"
             if state.CTRL.advisor is not None:
                 return "只读推荐中"
             start_dt = (state.CTRL.schedule or {}).get("start")
@@ -846,7 +850,11 @@ def _arm_worker(cfg: dict[str, Any]) -> bool:
 
 def _arm_dispatch() -> bool:
     global _RESIDENT_ARM_RUNNING
-    with _RESIDENT_ARM_LOCK:
+    from . import arena
+
+    with state.CTRL.lock, _RESIDENT_ARM_LOCK:
+        if arena.is_arena_busy():
+            return False
         if _RESIDENT_ARM_RUNNING:
             return True
         _RESIDENT_ARM_RUNNING = True
@@ -863,9 +871,9 @@ def _arm_dispatch() -> bool:
 
 def _start_automation_cb() -> bool:
     global _RESIDENT_ARM_PENDING
-    from . import automation
+    from . import arena, automation
 
-    if state.CTRL.advisor is not None:
+    if arena.is_arena_busy() or state.CTRL.advisor is not None:
         return False
     if manual_hold():
         state.log("SYS", "常驻：上次手动退出后尚未手动开始，先不接管。")
@@ -882,7 +890,12 @@ def _start_automation_cb() -> bool:
         _RESIDENT_ARM_PENDING = False
     if arm_pending:
         return _arm_dispatch()
-    if _log_in_game():
+    # The probe consumes shared FSM events. Keep it atomic with Arena reservation.
+    with state.CTRL.lock:
+        if arena.is_arena_busy() or state.CTRL.starting or state.CTRL.advisor is not None:
+            return False
+        in_game = _log_in_game()
+    if in_game:
         stop = stop_reason()
         if stop:
             state.log("WARN", f"常驻：收到停止/急停请求（{stop}），不在局内续跑自动化。")
@@ -1059,7 +1072,11 @@ def _recover_dispatch(cfg=None, reason=None) -> bool:
     if not isinstance(cfg, dict):
         cfg = resident_settings()
     reason = str(reason or "resident")
-    with state.RESTART_LOCK:
+    from . import arena
+
+    with state.CTRL.lock, state.RESTART_LOCK:
+        if arena.is_arena_busy():
+            return False
         if state.RESTART_STATE.get("running"):
             state.log("WARN", "常驻想自动恢复，但上一次「重启炉石」还没结束，本次跳过。")
             return False

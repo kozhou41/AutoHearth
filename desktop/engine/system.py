@@ -16,7 +16,7 @@ from hshelm_operator.perception import config as cfg_mod
 from hshelm_operator.perception import hs_logging, version
 from hshelm_operator.telemetry import cumulative_stats
 
-from . import automation, resident, settings, state, training
+from . import arena, automation, resident, settings, state, training
 
 # ---------------------------------------------------------------- Selfcheck
 _selfcheck_state: dict[str, Any] = {"result": None, "lock": threading.Lock()}
@@ -494,6 +494,19 @@ def status_snapshot() -> dict[str, Any]:
             "total_concede_count": concedes,
             "total_win_rate": win_rate,
         }
+    arena_status = arena.arena_brief_snapshot()
+    draft_overlay = arena_status.get("draft_overlay")
+    if (
+        not (running or starting or advisor or arena_status["running"] or arena_status["starting"])
+        and not (state.ENTER_STATE.get("running") or state.RESTART_STATE.get("running") or resident.is_arm_running())
+    ):
+        window = game_window_bounds()
+        if phase_hint := arena.idle_draft_preview.poll(window):
+            arena_status["draft_overlay"] = {"phase": phase_hint, "window": window, "cards": []}
+    else:
+        arena.idle_draft_preview.poll(None)
+    if draft_overlay:
+        draft_overlay["window"] = game_window_bounds()
     return {
         "server_time": datetime.now().isoformat(timespec="seconds"),
         "started_at": state.SERVER_STARTED_AT,
@@ -557,6 +570,7 @@ def status_snapshot() -> dict[str, Any]:
         "active_inference_model": training.active_inference_model_brief(),
         "enter_battle": dict(state.ENTER_STATE),
         "restart_hs": state.restart_snapshot(),
+        "arena": arena_status,
     }
 
 
@@ -612,6 +626,10 @@ def terminate_child_inference_processes() -> None:
 
 
 def self_shutdown(keep_intent: bool = False) -> None:
+    try:
+        arena.cancel_arena_if_running(reason="shutdown")
+    except Exception:
+        pass
     try:
         if state.CTRL.automation_thread is not None:
             try:

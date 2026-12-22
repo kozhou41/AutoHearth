@@ -1,6 +1,14 @@
 """Public exports for `hshelm-protocol`."""
 
-from .interfaces import GameEnvPort, StrategyProvider, TrainerProvider
+from .arena import (
+    ArenaMode,
+    DraftCandidate,
+    DraftCandidateEval,
+    DraftDecision,
+    DraftObservation,
+    DraftPhase,
+)
+from .interfaces import ArenaDraftProvider, GameEnvPort, StrategyProvider, TrainerProvider
 from .manifest import ManifestValidationError, StrategyManifest, load_manifest
 from .models import (
     PROTOCOL_SCHEMA_VERSION,
@@ -45,6 +53,8 @@ from .wire import (
 __all__ = [
     "PROTOCOL_SCHEMA_VERSION",
     "ActionType",
+    "ArenaDraftProvider",
+    "ArenaMode",
     "CandidateScore",
     "CardEntityView",
     "CardType",
@@ -52,6 +62,11 @@ __all__ = [
     "ChoiceOptionView",
     "DecisionPhase",
     "DecisionTrace",
+    "DraftCandidate",
+    "DraftCandidateEval",
+    "DraftDecision",
+    "DraftObservation",
+    "DraftPhase",
     "EntityRef",
     "FrameIndexEntry",
     "GameAction",

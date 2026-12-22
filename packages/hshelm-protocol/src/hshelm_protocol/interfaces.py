@@ -5,7 +5,24 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Optional
 
+from .arena import DraftDecision, DraftObservation
 from .models import DecisionTrace, GameAction, GameObservation
+
+
+class ArenaDraftProvider(ABC):
+    """Unified interface for Arena hero-pick, card-draft, legendary-package, and redraft engines."""
+
+    provider_id: str = "arena_custom"
+
+    def on_load(self) -> None:
+        """Optional warmup hook when the Arena draft provider is mounted."""
+
+    @abstractmethod
+    def decide_draft(self, obs: DraftObservation) -> DraftDecision:
+        """Evaluate `obs.candidates` (or deck cuts) and return a `DraftDecision`."""
+
+    def close(self) -> None:
+        """Optional resource cleanup hook."""
 
 
 class StrategyProvider(ABC):

@@ -267,6 +267,186 @@ export interface StatusSnapshot {
     ok?: boolean | null;
     message?: string;
   };
+  arena?: ArenaBriefStatus;
+}
+
+export type ArenaMode = 'underground' | 'normal';
+export type ArenaDraftSource = 'hsreplay' | 'hsbox';
+
+export interface ArenaDraftSourceOption {
+  key: ArenaDraftSource;
+  label: string;
+  disabled?: boolean;
+  hint?: string;
+}
+
+export interface ArenaCapabilities {
+  underground_enabled: boolean;
+  auto_battle_enabled: boolean;
+  hsbox_draft_enabled: boolean;
+}
+
+export interface ArenaBriefStatus {
+  running: boolean;
+  starting?: boolean;
+  advising_only?: boolean;
+  stage: string;
+  stage_label: string;
+  stage_note?: string;
+  arena_mode: ArenaMode;
+  draft_source?: ArenaDraftSource;
+  hero_class: string;
+  hero_class_zh: string;
+  drafted_count: number;
+  matches_played: number;
+  matches_won: number;
+  last_error?: string | null;
+  stopped_reason?: string;
+  draft_overlay?: {
+    phase: string;
+    window: NonNullable<StatusSnapshot['match']>['window'];
+    mana_curve?: Record<string, number>;
+    cards: Array<
+      Pick<
+        ArenaCandidateEvalItem,
+        'slot' | 'name_zh' | 'base_winrate' | 'sample_games' | 'final_score' | 'chosen'
+      > &
+        Partial<
+          Pick<
+            ArenaCandidateEvalItem,
+            'base_score' | 'curve_delta' | 'synergy_delta' | 'fit_notes' | 'class_rank' | 'package_cards' | 'cost' | 'source'
+          >
+        >
+    >;
+  } | null;
+}
+
+export interface ArenaConfig {
+  arena_mode: ArenaMode;
+  draft_source: ArenaDraftSource;
+  auto_battle: boolean;
+  auto_new_ticket: boolean;
+  auto_buy_ticket_gold: boolean;
+  combat_strategy: string;
+}
+
+export interface ArenaClassTierItem {
+  hero_class: string;
+  name_zh: string;
+  win_rate: number;
+  raw_weighted_win_rate: number;
+  score_100: number;
+  rank: number;
+  sample_games: number;
+  card_count: number;
+}
+
+export interface ArenaPublicStatsInfo {
+  loaded: boolean;
+  warming?: boolean;
+  source: string;
+  url: string;
+  card_count: number;
+  package_count: number;
+  meta_period_id: number | null;
+  selected_params?: string[];
+  updated_at: string | null;
+  cache_age_hours: number | null;
+  class_tiers: ArenaClassTierItem[];
+  last_error?: string;
+}
+
+export interface ArenaPackageCardBrief {
+  card_id: string;
+  name_zh: string;
+  cost: number | null;
+}
+
+export interface ArenaCandidateEvalItem {
+  slot: number;
+  card_id: string;
+  name_zh: string;
+  hero_class: string;
+  hero_class_zh: string;
+  card_type: string;
+  cost: number | null;
+  rarity: string;
+  package_cards: ArenaPackageCardBrief[];
+  base_winrate: number | null;
+  sample_games: number;
+  base_score?: number | null;
+  package_score: number | null;
+  curve_delta: number;
+  synergy_delta: number;
+  final_score: number;
+  class_rank?: number | null;
+  fit_notes?: string[];
+  source: string;
+  notes: string[];
+  chosen: boolean;
+}
+
+export interface ArenaDraftDecisionView {
+  phase: string;
+  chosen_slot: number;
+  chosen_card_id: string;
+  chosen_name_zh: string;
+  reason: string;
+  degraded: boolean;
+  evaluations: ArenaCandidateEvalItem[];
+}
+
+export interface ArenaDeckRow {
+  card_id: string;
+  name_zh: string;
+  cost: number;
+  count: number;
+  rarity: string;
+  card_type: string;
+}
+
+export interface ArenaRunnerSnapshot {
+  stage: string;
+  stage_label: string;
+  stage_note: string;
+  arena_mode: ArenaMode;
+  draft_source?: ArenaDraftSource;
+  advising_only: boolean;
+  auto_battle: boolean;
+  auto_new_ticket: boolean;
+  auto_buy_ticket_gold?: boolean;
+  combat_strategy: string;
+  stop_after_game: boolean;
+  stopped_reason: string;
+  hero_class: string;
+  hero_class_zh: string;
+  draft_mode_log: string;
+  drafted_count: number;
+  drafted_cards: string[];
+  deck_rows: ArenaDeckRow[];
+  mana_curve: Record<string, number>;
+  arena_wins: number;
+  arena_losses: number;
+  matches_played: number;
+  matches_won: number;
+  picks_made: number;
+  started_at: number | null;
+  last_decision: ArenaDraftDecisionView | null;
+  last_decision_ts: number | null;
+}
+
+export interface ArenaStatusResponse {
+  ok: boolean;
+  running: boolean;
+  starting: boolean;
+  advising_only: boolean;
+  config: ArenaConfig;
+  capabilities?: ArenaCapabilities;
+  draft_source_options?: ArenaDraftSourceOption[];
+  combat_strategy_options: Array<{ key: string; label: string }>;
+  runner: ArenaRunnerSnapshot | null;
+  public_stats: ArenaPublicStatsInfo;
+  last_error: string | null;
 }
 
 export interface ActiveInferenceModelBrief {

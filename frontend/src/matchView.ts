@@ -244,4 +244,246 @@ export function matchView(status: StatusSnapshot | null, logs: LogEntry[]) {
   };
 }
 
-export type OverlayData = NonNullable<ReturnType<typeof matchView>> & { dark: boolean; compact?: boolean };
+function currentArenaLogs(logs: LogEntry[]) {
+  let startIdx = 0;
+  for (let i = logs.length - 1; i >= 0; i--) {
+    const line = textOf(logs[i]);
+    if (/\[竞技场\]\s*启动(?:只读选牌助手|自动选牌)/.test(line)) {
+      startIdx = i;
+      break;
+    }
+  }
+  return logs.slice(startIdx).filter((entry) => textOf(entry).includes('[竞技场]'));
+}
+
+function cleanArenaActionText(raw: string) {
+  return raw
+    .replace(/\s*\(\d+\s*,\s*\d+\)\s*$/, '')
+    .replace(/^点击第\s*(\d+)\s*号位「([^」]+)」$/, '选择 #$1「$2」')
+    .replace(/^战败编辑套牌（已剔\s*([^）]+)）[：:]\s*尝试移除「([^」]+)」$/, '剔除「$2」($1)')
+    .replace(/^主菜单点击/, '点击')
+    .replace(/^启动画面点击/, '点击')
+    .replace(/^自动点击/, '点击')
+    .replace(/^自动使用\s*/, '使用 ')
+    .replace(/^本轮竞技场结束，点击/, '点击')
+    .trim();
+}
+
+function arenaOperationRows(arenaLogs: LogEntry[]): Operation[] {
+  const rows: Operation[] = [];
+  for (const entry of arenaLogs) {
+    const line = textOf(entry);
+    const start = line.match(/\[执行\]\[竞技场\]\s*(.+)/);
+    const last = rows.at(-1);
+    const pending = last && (last.result === '执行中' || last.result === '待确认');
+    if (start) {
+      const clean = cleanArenaActionText(start[1]);
+      if (pending) {
+        const prevClean = last.action.replace(/^重试 · /, '');
+        last.result = prevClean === clean ? '未确认' : '成功';
+      }
+      const retry = last?.result === '未确认' && last.action.replace(/^重试 · /, '') === clean;
+      rows.push({
+        time: timeOf(entry),
+        action: (retry ? '重试 · ' : '') + clean,
+        result: '执行中',
+      });
+    } else if (pending) {
+      const level = entry.eff_level || entry.level;
+      if (
+        ['WARN', 'ERROR'].includes(level) &&
+        /未推进|失败|未检测到|安全暂停|安全停止|金币不足|未能确认|上限/.test(line)
+      ) {
+        last.result = '失败';
+      } else if (
+        /\[操作确认\]\[竞技场\]|\[策略推荐\]\[竞技场\]|等待手动入场|已进入选牌画面|已完成选牌|对局结束|奖励已结算/.test(line)
+      ) {
+        last.result = '成功';
+      }
+    }
+  }
+  return rows.slice(-4);
+}
+
+function arenaEventRows(arenaLogs: LogEntry[], standby: boolean, automatic: boolean) {
+  const events: { time: string; text: string }[] = [];
+  for (const entry of arenaLogs) {
+    const line = textOf(entry);
+    if (!line || line.includes('[执行][竞技场]') || line.includes('[操作确认][竞技场]')) continue;
+    let text = '';
+    const statsMatch = line.match(/公开竞技场胜率库已就绪[：:]\s*(\d+)\s*张当期卡牌、(\d+)\s*组传说组合包/);
+    const recMatch = line.match(
+      /\[(?:策略推荐\]\[竞技场|竞技场建议)\]\s*(\S+)\s*第\s*(\d+)\s*抓.*→\s*推荐「([^」]+)」/,
+    );
+    const matchEnd = line.match(/\[竞技场\]\s*对局结束（([^）]+)）/);
+    if (statsMatch) {
+      text = `胜率库就绪（${statsMatch[1]}卡/${statsMatch[2]}包）`;
+    } else if (/已自动降级为本地/.test(line)) {
+      text = '已切换离线启发式评分';
+    } else if (/等待手动入场/.test(line)) {
+      text = '等待手动入场';
+    } else if (/已进入选牌画面/.test(line)) {
+      text = '已进入选牌画面';
+    } else if (recMatch) {
+      const [, recPhase, pickNo, chosenName] = recMatch;
+      if (recPhase === 'HERO_PICK') text = `英雄推荐：${chosenName}`;
+      else if (recPhase === 'LEGENDARY_PACKAGE_PICK') text = `首抓传说包：${chosenName}`;
+      else if (recPhase === 'REDRAFT_PICK') text = `补牌第 ${pickNo} 抓：${chosenName}`;
+      else if (recPhase === 'REDRAFT_CUT') text = `建议剔除：${chosenName}`;
+      else text = `第 ${pickNo} 抓推荐：${chosenName}`;
+    } else if (/已完成选牌/.test(line)) {
+      text = '已完成 30/30 选牌';
+    } else if (matchEnd) {
+      text = `对局结束：${matchEnd[1]}`;
+    } else if (['WARN', 'ERROR'].includes(entry.eff_level || entry.level)) {
+      text = line.replace(/^.*?\[竞技场\]\s*/, '').trim();
+    }
+    if (text && events.at(-1)?.text !== text) {
+      events.push({ time: timeOf(entry), text });
+    }
+  }
+  return events.slice(standby ? -2 : automatic ? -2 : -3);
+}
+
+const ARENA_DRAFT_PHASE_LABELS: Record<string, string> = {
+  HERO_PICK: '选择英雄',
+  LEGENDARY_PACKAGE_PICK: '传说组合包',
+  CARD_PICK: '三选一',
+  REDRAFT_PICK: '战败补牌',
+  REDRAFT_CUT: '编辑套牌',
+};
+
+function arenaPhasePresentation(
+  arena: NonNullable<StatusSnapshot['arena']>,
+  draftPhase: string,
+  active: boolean,
+  automatic: boolean,
+  entryRequired: boolean,
+): { standby: boolean; phaseLabel: string; statusHint: string } {
+  if (!active) {
+    return {
+      standby: true,
+      phaseLabel: entryRequired ? '待入场' : '备战待命',
+      statusHint: entryRequired ? '等待手动入场' : '',
+    };
+  }
+  if (entryRequired) {
+    return {
+      standby: true,
+      phaseLabel: '待入场',
+      statusHint: '等待手动入场',
+    };
+  }
+  if (draftPhase === 'TICKET_ENTRY') {
+    return {
+      standby: true,
+      phaseLabel: '通票入场',
+      statusHint: automatic ? '正在检查旅店通票与金币入场…' : '等待进入竞技场选牌画面…',
+    };
+  }
+  if (draftPhase === 'ENTERING') {
+    if (arena.starting && !arena.running) {
+      return { standby: true, phaseLabel: '准备中', statusHint: '正在初始化公开胜率库与选牌状态…' };
+    }
+    switch (arena.stage) {
+      case 'launching_hs':
+        return { standby: true, phaseLabel: '等待炉石', statusHint: '等待炉石加载进入主界面…' };
+      case 'main_menu':
+        return { standby: true, phaseLabel: '主界面', statusHint: '正在主界面进入竞技模式…' };
+      case 'mode_select':
+        return { standby: true, phaseLabel: '选择模式', statusHint: '正在确认竞技场模式…' };
+      default:
+        return {
+          standby: true,
+          phaseLabel: automatic ? '备战中' : '备战待命',
+          statusHint: automatic ? '正在识别炉石竞技场画面…' : '进入选牌画面后将自动展示实时评分',
+        };
+    }
+  }
+  return {
+    standby: false,
+    phaseLabel: ARENA_DRAFT_PHASE_LABELS[draftPhase] ?? '三选一',
+    statusHint: '',
+  };
+}
+
+export function overlayView(status: StatusSnapshot | null, logs: LogEntry[]) {
+  const match = matchView(status, logs);
+  if (match) return { ...match, kind: 'match' as const };
+
+  const arena = status?.arena;
+  const draft = arena?.draft_overlay;
+  if (arena && draft?.window) {
+    const active = Boolean(arena.running || arena.starting);
+    const advising = Boolean(arena.advising_only);
+    const automatic = Boolean(active && !advising);
+    const entryRequired =
+      draft.phase === 'TICKET_ENTRY' &&
+      (arena.stage === 'awaiting_manual_entry' || (!arena.running && !arena.starting));
+    const stopped = ['user_cancel', 'user_immediate'].includes(arena.stopped_reason ?? '');
+    const { standby, phaseLabel, statusHint } = arenaPhasePresentation(
+      arena,
+      draft.phase,
+      active,
+      automatic,
+      entryRequired,
+    );
+    const modeLabel =
+      arena.arena_mode === 'underground'
+        ? '地下竞技场'
+        : arena.arena_mode === 'normal'
+          ? '普通竞技场'
+          : '竞技场';
+    const deck = arena.hero_class_zh ? `竞技场 · ${arena.hero_class_zh}` : modeLabel;
+    const arenaLogs = active ? currentArenaLogs(logs) : [];
+    return {
+      kind: 'arena' as const,
+      id: 'arena-draft',
+      phase: draft.phase,
+      phaseLabel,
+      standby,
+      statusHint,
+      statusDetail: (arena.stage_note || '').trim(),
+      automatic,
+      deck,
+      dockRight: arena.draft_source === 'hsbox',
+      window: draft.window,
+      active,
+      entryRequired,
+      stopped,
+      advising,
+      draftedCount: arena.drafted_count ?? 0,
+      manaCurve: draft.mana_curve ?? {},
+      hotkey: status?.hotkey_label || 'Ctrl+Q',
+      operations: automatic ? arenaOperationRows(arenaLogs) : ([] as Operation[]),
+      events: active ? arenaEventRows(arenaLogs, standby, automatic) : [],
+      cards:
+        arena.running && draft.phase !== 'TICKET_ENTRY'
+          ? [...draft.cards].sort((a, b) => a.slot - b.slot)
+          : [],
+    };
+  }
+  return null;
+}
+
+export interface OverlaySidebarRect {
+  left: number;
+  top: number;
+  width: number;
+  maxHeight: number;
+  compact?: boolean;
+}
+
+export interface OverlayDraftLayout {
+  top: number;
+  slotCenters: number[];
+  plaqueWidth: number;
+}
+
+export type OverlayData = NonNullable<ReturnType<typeof overlayView>> & {
+  dark: boolean;
+  compact?: boolean;
+  draftOffset?: number;
+  draftLayout?: OverlayDraftLayout;
+  sidebar?: OverlaySidebarRect;
+};

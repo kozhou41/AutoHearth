@@ -1,0 +1,456 @@
+"""Cross-platform Hearthstone `[Arena]` log configuration and `Arena.log` incremental tracker."""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+import threading
+from pathlib import Path
+from typing import Any, Callable, Optional, Union
+
+from .card_catalog import default_catalog
+from .power_log import find_latest_power_log, find_latest_session_dir
+
+_ARENA_SECTION_BLOCK = (
+    "[Arena]\n"
+    "LogLevel=1\n"
+    "FilePrinting=true\n"
+    "ConsolePrinting=false\n"
+    "ScreenPrinting=false\n"
+)
+
+_REQUIRED_SECTIONS = ("Power", "LoadingScreen", "Decks", "Arena")
+
+_RE_SET_DRAFT_MODE = re.compile(r"SetDraftMode\s*-\s*(\S+)", re.IGNORECASE)
+_RE_HERO_CARD = re.compile(r"Hero\s+CardID\s*=\s*([A-Za-z0-9_]+)", re.IGNORECASE)
+_RE_DECK_CARD = re.compile(r"Deck\s+card\s*:?\s*([A-Za-z0-9_]+)", re.IGNORECASE)
+_RE_CLIENT_CHOOSES = re.compile(r"Client\s+chooses:.*?\(([A-Za-z0-9_]+)\)", re.IGNORECASE)
+_RE_ON_CHOSEN = re.compile(r"OnChosen\(\):.*?hero=([A-Za-z0-9_]+)", re.IGNORECASE)
+_RE_SLOT_NUM = re.compile(r"\bSlot[=:\s]+(\d+)", re.IGNORECASE)
+_RE_WINS = re.compile(r"\bwins[=:\s]+(\d+)", re.IGNORECASE)
+_RE_LOSSES = re.compile(r"\blosses[=:\s]+(\d+)", re.IGNORECASE)
+_RE_DRAFT_DECK_ID = re.compile(r"Draft\s+Deck\s+(?:with\s+)?ID:\s*(\d+)", re.IGNORECASE)
+
+
+def candidate_log_config_paths() -> list[Path]:
+    """Return platform-standard `log.config` locations for macOS and Windows."""
+    if sys.platform == "darwin":
+        home = Path.home()
+        primary = home / "Library" / "Preferences" / "Blizzard" / "Hearthstone" / "log.config"
+        secondary = home / "Library" / "Application Support" / "Blizzard" / "Hearthstone" / "log.config"
+        paths = [primary]
+        try:
+            if secondary.parent.is_dir():
+                paths.append(secondary)
+        except OSError:
+            pass
+        return paths
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app:
+            return [Path(local_app) / "Blizzard" / "Hearthstone" / "log.config"]
+    return []
+
+
+def ensure_arena_log_config(explicit_path: Optional[Union[str, Path]] = None) -> dict[str, Any]:
+    """Ensure `[Arena]` (and standard sections if creating fresh) is enabled in Hearthstone's `log.config`."""
+    targets = [Path(explicit_path)] if explicit_path is not None else candidate_log_config_paths()
+    changed_paths: list[str] = []
+    checked_paths: list[str] = []
+
+    for cfg_path in targets:
+        checked_paths.append(str(cfg_path))
+        try:
+            existing = cfg_path.read_text(encoding="utf-8", errors="ignore") if cfg_path.is_file() else ""
+        except OSError:
+            continue
+
+        if not existing.strip():
+            blocks = []
+            for sec in _REQUIRED_SECTIONS:
+                extra = "Verbose=1\n" if sec == "Power" else ""
+                blocks.append(
+                    f"[{sec}]\nLogLevel=1\nFilePrinting=true\nConsolePrinting=false\nScreenPrinting=false\n{extra}"
+                )
+            new_text = "\n".join(blocks).strip() + "\n"
+        else:
+            if re.search(r"^\s*\[Arena\]\s*$", existing, flags=re.IGNORECASE | re.MULTILINE):
+                # Ensure LogLevel=1 and FilePrinting=true inside [Arena] section
+                def _patch_arena_sec(match: re.Match[str]) -> str:
+                    sec_body = match.group(0)
+                    if re.search(r"LogLevel\s*=", sec_body, re.IGNORECASE):
+                        sec_body = re.sub(r"LogLevel\s*=\s*\S+", "LogLevel=1", sec_body, flags=re.IGNORECASE)
+                    else:
+                        sec_body = sec_body.rstrip() + "\nLogLevel=1\n"
+                    if not re.search(r"FilePrinting\s*=\s*true", sec_body, re.IGNORECASE):
+                        if re.search(r"FilePrinting\s*=", sec_body, re.IGNORECASE):
+                            sec_body = re.sub(r"FilePrinting\s*=\s*\S+", "FilePrinting=true", sec_body, flags=re.IGNORECASE)
+                        else:
+                            sec_body = sec_body.rstrip() + "\nFilePrinting=true\n"
+                    return sec_body
+
+                new_text = re.sub(
+                    r"(?ims)^\s*\[Arena\]\s*$.*?(?=^\s*\[|\Z)",
+                    _patch_arena_sec,
+                    existing,
+                )
+            else:
+                new_text = existing.rstrip() + "\n\n" + _ARENA_SECTION_BLOCK
+
+        if new_text != existing:
+            try:
+                cfg_path.parent.mkdir(parents=True, exist_ok=True)
+                cfg_path.write_text(new_text, encoding="utf-8")
+                changed_paths.append(str(cfg_path))
+            except OSError:
+                continue
+
+    return {
+        "checked_paths": checked_paths,
+        "changed_paths": changed_paths,
+        "arena_log_config_changed": bool(changed_paths),
+    }
+
+
+def find_latest_arena_log(log_root: Union[str, Path]) -> Optional[Path]:
+    """Return `Arena.log` in the newest Hearthstone session directory (or direct root)."""
+    if not log_root:
+        return None
+    session_dir = find_latest_session_dir(log_root)
+    if session_dir is not None:
+        try:
+            cand = session_dir / "Arena.log"
+            if cand.is_file():
+                return cand
+        except OSError:
+            pass
+    try:
+        root = Path(log_root)
+        direct = root / "Arena.log"
+        if direct.is_file():
+            return direct
+    except OSError:
+        pass
+    return None
+
+
+def has_unfinished_power_game(log_root: str) -> bool:
+    """Check the last game once before accepting draft clicks, without touching the ladder FSM."""
+    path = find_latest_power_log(log_root) if log_root else None
+    if path is None:
+        return False
+    # Read backwards to the latest state marker, even in a long-running session.
+    with path.open("rb") as stream:
+        end = stream.seek(0, os.SEEK_END)
+        suffix = b""
+        while end:
+            size = min(end, 65536)
+            end -= size
+            stream.seek(end)
+            lines = (stream.read(size) + suffix).split(b"\n")
+            suffix = lines.pop(0) if end else b""
+            for line in reversed(lines):
+                if b"GameState.DebugPrintPower()" not in line:
+                    continue
+                if b"tag=STATE value=COMPLETE" in line:
+                    return False
+                if b"GameEntity EntityID=" in line or b"tag=STATE value=RUNNING" in line:
+                    return True
+    return False
+
+
+def arena_power_updates(log_root: str, path: Path, offset: int):
+    """Feed the FSM only the new game following our Start click, never an earlier session."""
+    from . import log_op
+
+    started = typed = has_entity = False
+    batch = log_op.LogInfoContainer(log_op.LOG_CONTAINER_INFO, path)
+    while True:
+        if find_latest_session_dir(log_root) != path.parent:
+            raise RuntimeError("炉石日志会话已切换，停止竞技场接管")
+        if path.exists():
+            with path.open("rb") as stream:
+                if stream.seek(0, os.SEEK_END) < offset:
+                    raise RuntimeError("Power.log 已重置，停止竞技场接管")
+                stream.seek(offset)
+                for raw in stream:
+                    if not raw.endswith(b"\n"):
+                        break
+                    offset += len(raw)
+                    line = raw.decode("utf-8", errors="replace")
+                    kind = re.search(r"\bGameType\s*=\s*(\w+)", line)
+                    if kind:
+                        if kind[1] not in ("GT_ARENA", "GT_UNDERGROUND_ARENA"):
+                            raise RuntimeError("检测到非竞技场对局，停止接管")
+                        typed = True
+                    event = log_op.parse_line(line)
+                    if event is None:
+                        continue
+                    if event.line_type == log_op.LOG_LINE_CREATE_GAME:
+                        if started:
+                            raise RuntimeError("对局已切换，停止竞技场接管")
+                        started = True
+                    if started:
+                        batch.append_info(event)
+                        if event.line_type == log_op.LOG_LINE_GAME_ENTITY:
+                            has_entity = True
+        elif offset:
+            raise RuntimeError("Power.log 已消失，停止竞技场接管")
+        if typed and has_entity:
+            yield batch
+            batch = log_op.LogInfoContainer(log_op.LOG_CONTAINER_INFO, path)
+        else:
+            yield None
+
+
+class ArenaLogTracker:
+    """Incremental stateful parser for Hearthstone's `Arena.log`."""
+
+    def __init__(
+        self,
+        log_root: Union[str, Path] = "",
+        *,
+        package_lookup: Optional[Callable[[str], tuple[str, ...]]] = None,
+    ) -> None:
+        self.log_root = str(log_root or "")
+        self._package_lookup = package_lookup
+        self._lock = threading.RLock()
+        self._tailed_path: Optional[Path] = None
+        self._offset: int = 0
+        self.reset()
+
+    def reset(self) -> None:
+        with self._lock:
+            self.draft_deck_id: str = ""
+            self.draft_mode: str = ""
+            self.hero_card_id: str = ""
+            self.hero_class: str = ""
+            self.drafted_cards: list[str] = []
+            self.slot_num: int = 0
+            self.pick_seq: int = 0
+            self.wins: int = 0
+            self.losses: int = 0
+            self.last_chosen_card_id: str = ""
+            self._reading_contents_dump: bool = False
+            self._contents_buffer: list[str] = []
+            self._pending_package_companions: list[str] = []
+
+    def _commit_contents_dump_if_ready(self) -> None:
+        if not self._reading_contents_dump:
+            return
+        if self._contents_buffer:
+            # Accept authoritative snapshot when starting fresh, reconnecting, or after post-loss deck edit (35->30)
+            if not self.drafted_cards or len(self._contents_buffer) != len(self.drafted_cards):
+                if len(self._contents_buffer) >= len(self.drafted_cards) or len(self.drafted_cards) > 30:
+                    self.drafted_cards = list(self._contents_buffer)
+        self._reading_contents_dump = False
+        self._contents_buffer = []
+        self._pending_package_companions.clear()
+
+    def _resolve_hero_class(self, card_id: str) -> str:
+        cat = default_catalog()
+        if cat is not None:
+            cls = cat.resolve_hero_class(card_id)
+            if cls:
+                return cls
+        return ""
+
+    def feed_line(self, raw_line: str) -> None:
+        line = str(raw_line or "").strip()
+        if not line:
+            return
+        with self._lock:
+            m_deck_card = _RE_DECK_CARD.search(line)
+            if m_deck_card:
+                cid = m_deck_card.group(1).strip()
+                if cid:
+                    self._reading_contents_dump = True
+                    self._contents_buffer.append(cid)
+                return
+
+            if self._reading_contents_dump and not _RE_DRAFT_DECK_ID.search(line):
+                self._commit_contents_dump_if_ready()
+
+            m_deck_id = _RE_DRAFT_DECK_ID.search(line)
+            if m_deck_id:
+                new_id = m_deck_id.group(1)
+                if self.draft_deck_id and self.draft_deck_id != new_id:
+                    # A brand-new Arena ticket started: clear all stale state from prior run
+                    self.draft_mode = ""
+                    self.hero_card_id = ""
+                    self.hero_class = ""
+                    self.drafted_cards.clear()
+                    self.slot_num = 0
+                    self.wins = 0
+                    self.losses = 0
+                    self.last_chosen_card_id = ""
+                    self._pending_package_companions.clear()
+                self.draft_deck_id = new_id
+                self._reading_contents_dump = True
+                self._contents_buffer = []
+
+            m_hero = _RE_HERO_CARD.search(line) or _RE_ON_CHOSEN.search(line)
+            if m_hero:
+                h_cid = m_hero.group(1).strip()
+                if h_cid:
+                    changed_hero = h_cid != self.hero_card_id
+                    self.hero_card_id = h_cid
+                    cls = self._resolve_hero_class(h_cid)
+                    if cls:
+                        if changed_hero and not self.hero_class:
+                            self.pick_seq += 1
+                        self.hero_class = cls
+
+            m_slot = _RE_SLOT_NUM.search(line)
+            if m_slot:
+                try:
+                    self.slot_num = int(m_slot.group(1))
+                except ValueError:
+                    pass
+
+            m_wins = _RE_WINS.search(line)
+            if m_wins:
+                try:
+                    self.wins = int(m_wins.group(1))
+                except ValueError:
+                    pass
+
+            m_losses = _RE_LOSSES.search(line)
+            if m_losses:
+                try:
+                    self.losses = int(m_losses.group(1))
+                except ValueError:
+                    pass
+
+            m_choose = _RE_CLIENT_CHOOSES.search(line)
+            if m_choose:
+                chosen = m_choose.group(1).strip()
+                if chosen:
+                    self.last_chosen_card_id = chosen
+                    self.pick_seq += 1
+                    if chosen.upper().startswith("HERO_"):
+                        self.hero_card_id = chosen
+                        cls = self._resolve_hero_class(chosen)
+                        if cls:
+                            self.hero_class = cls
+                    elif chosen in self._pending_package_companions:
+                        # Client explicitly echoed a companion card we already expanded on pick #1
+                        self._pending_package_companions.remove(chosen)
+                    else:
+                        self._pending_package_companions.clear()
+                        is_first_pick = len(self.drafted_cards) == 0
+                        self.drafted_cards.append(chosen)
+                        if is_first_pick and self._package_lookup is not None:
+                            pkg_cards = list(self._package_lookup(chosen) or ())
+                            for pkg_cid in pkg_cards:
+                                self.drafted_cards.append(pkg_cid)
+                            self._pending_package_companions = list(pkg_cards)
+
+            m_mode = _RE_SET_DRAFT_MODE.search(line)
+            if m_mode:
+                self.draft_mode = m_mode.group(1).strip().upper()
+                if self.draft_mode == "NO_ACTIVE_DRAFT":
+                    self.draft_deck_id = ""
+                    self.drafted_cards.clear()
+                    self.hero_card_id = ""
+                    self.hero_class = ""
+                    self.slot_num = 0
+                    self.wins = 0
+                    self.losses = 0
+                    self.last_chosen_card_id = ""
+                    self._pending_package_companions.clear()
+
+    def feed_lines(self, lines: list[str] | tuple[str, ...]) -> None:
+        with self._lock:
+            for ln in lines:
+                self.feed_line(ln)
+            # Note: keep _reading_contents_dump open across sync() batches until a non-Deck-card line arrives;
+            # if callers invoke feed_lines() directly in tests with no trailing line and drafted_cards is empty, seed it.
+            if self._reading_contents_dump and self._contents_buffer and not self.drafted_cards:
+                self.drafted_cards = list(self._contents_buffer)
+
+    def sync(self, log_root: Optional[Union[str, Path]] = None) -> Optional[Path]:
+        """Tail complete newline-terminated lines from active `Arena.log` without losing partial flushes."""
+        eff_root = str(log_root if log_root is not None else self.log_root).strip()
+        if not eff_root:
+            return None
+        path = find_latest_arena_log(eff_root)
+        if path is None:
+            return None
+        with self._lock:
+            resolved = path.resolve()
+            if self._tailed_path != resolved:
+                self.reset()
+                self._tailed_path = resolved
+                self._offset = 0
+            try:
+                size = resolved.stat().st_size
+                if size < self._offset:
+                    self.reset()
+                    self._offset = 0
+                if size == self._offset:
+                    return resolved
+                with resolved.open("rb") as fh:
+                    fh.seek(self._offset)
+                    raw = fh.read()
+                last_nl = raw.rfind(b"\n")
+                if last_nl < 0:
+                    return resolved
+                complete_bytes = raw[: last_nl + 1]
+                self._offset += last_nl + 1
+                text = complete_bytes.decode("utf-8", errors="replace")
+                if text:
+                    for ln in text.splitlines():
+                        self.feed_line(ln)
+                    if self._reading_contents_dump and self._contents_buffer and not self.drafted_cards:
+                        self.drafted_cards = list(self._contents_buffer)
+            except OSError:
+                pass
+            return resolved
+
+    def record_optimistic_pick(
+        self,
+        card_id: str,
+        *,
+        hero_class: str = "",
+        package_card_ids: tuple[str, ...] = (),
+    ) -> None:
+        """Record a UI-confirmed pick even if `Arena.log` was not enabled before HS launched."""
+        with self._lock:
+            if hero_class and not self.hero_class:
+                self.hero_class = hero_class
+            if card_id and not card_id.upper().startswith("HERO_") and card_id not in (
+                "DEATHKNIGHT",
+                "DRUID",
+                "HUNTER",
+                "MAGE",
+                "PALADIN",
+                "PRIEST",
+                "ROGUE",
+                "SHAMAN",
+                "WARLOCK",
+                "WARRIOR",
+                "DEMONHUNTER",
+            ):
+                self.drafted_cards.append(card_id)
+                for p_cid in package_card_ids:
+                    if p_cid:
+                        self.drafted_cards.append(p_cid)
+                self.last_chosen_card_id = card_id
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "draft_deck_id": self.draft_deck_id,
+                "draft_mode": self.draft_mode,
+                "hero_card_id": self.hero_card_id,
+                "hero_class": self.hero_class,
+                "drafted_cards": list(self.drafted_cards),
+                "drafted_count": len(self.drafted_cards),
+                "slot_num": self.slot_num,
+                "pick_seq": self.pick_seq,
+                "wins": self.wins,
+                "losses": self.losses,
+                "last_chosen_card_id": self.last_chosen_card_id,
+            }

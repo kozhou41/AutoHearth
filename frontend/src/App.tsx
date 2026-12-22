@@ -29,7 +29,7 @@ import {
   Sun,
 } from '@phosphor-icons/react';
 import { api, detectHostPlatform, forceStopAutomation } from './api';
-import { matchView } from './matchView';
+import { overlayView } from './matchView';
 import { useLogTail } from './useLogTail';
 import type {
   HearthPilotEndpointInfo,
@@ -77,7 +77,9 @@ function InnerShell({
   const [showInitPage, setShowInitPage] = useState(() =>
     detectHostPlatform() === 'darwin' && window.location.hash.includes('permissions=1')
   );
-  const followingMatch = Boolean(status?.running || status?.advising || status?.phase === 'waiting');
+  const followingMatch = Boolean(
+    status?.running || status?.advising || status?.arena?.running || status?.phase === 'waiting'
+  );
   const { lines: logs, clear: clearLogs } = useLogTail(
     api.getLogs, followingMatch || (activeTab === 'cockpit' && !showInitPage), followingMatch ? 500 : 1000, 700,
   );
@@ -228,7 +230,8 @@ function InnerShell({
   const isRunning = Boolean(status?.running || status?.starting);
   const isInitializing = status === null;
   const isReconnecting = !isInitializing && !connected;
-  const view = useMemo(() => matchView(status, logs), [status, logs]);
+  const isArenaActive = Boolean(status?.arena?.running || status?.arena?.starting);
+  const view = useMemo(() => overlayView(status, logs), [status, logs]);
   useEffect(() => {
     const visible = connected && !showInitPage && view?.window;
     window.hsDesktop?.updateOverlay?.(visible && view ? { ...view, dark: resolvedDark } : null);
@@ -282,7 +285,7 @@ function InnerShell({
                     ? 'processing'
                     : isReconnecting
                       ? 'error'
-                      : isRunning || status?.advising
+                      : isRunning || status?.advising || isArenaActive
                         ? 'success'
                         : status?.phase === 'waiting'
                           ? 'processing'
@@ -299,13 +302,13 @@ function InnerShell({
                 }}
               >
                 <span
-                  className={`hs-status-dot ${isRunning ? 'pulsing' : ''}`}
+                  className={`hs-status-dot ${isRunning || isArenaActive ? 'pulsing' : ''}`}
                   style={{
                     backgroundColor: showInitPage || isInitializing
                       ? '#3b82f6'
                       : isReconnecting
                         ? '#ef4444'
-                        : isRunning || status?.advising
+                        : isRunning || status?.advising || isArenaActive
                           ? '#10b981'
                           : status?.phase === 'waiting'
                             ? '#3b82f6'
@@ -320,11 +323,15 @@ function InnerShell({
                       ? '正在重新连接…'
                       : status.advising
                         ? '只读推荐'
-                        : isRunning
-                          ? `运行中 · ${status.state_label || '对战'}`
-                          : status.phase === 'waiting'
-                            ? '定时待命'
-                            : '就绪待机'}
+                        : isArenaActive
+                          ? status.arena?.advising_only
+                            ? '竞技场 · 选牌助手'
+                            : `竞技场 · ${status.arena?.stage_label || '运行中'}`
+                          : isRunning
+                            ? `运行中 · ${status.state_label || '对战'}`
+                            : status.phase === 'waiting'
+                              ? '定时待命'
+                              : '就绪待机'}
               </Tag>
             </div>
           </div>
@@ -480,7 +487,7 @@ function InnerShell({
                     connected={connected}
                     status={status}
                     logs={logs}
-                    view={view}
+                    view={view?.kind === 'match' ? view : null}
                     pilotInfo={pilotInfo}
                     onRefreshStatus={fetchStatus}
                     onRefreshPilot={fetchPilot}

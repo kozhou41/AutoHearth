@@ -79,15 +79,20 @@ body,
 #root {
   margin: 0;
   padding: 0;
+  color: var(--hs-text-primary);
+  font-family: var(--hs-font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+html:not([data-overlay]),
+html:not([data-overlay]) body,
+html:not([data-overlay]) #root {
   min-height: 100dvh;
   background-color: var(--hs-bg);
   background-image:
     radial-gradient(ellipse 75% 45% at 14% -5%, var(--hs-bg-glow-1), transparent 70%),
     radial-gradient(ellipse 60% 40% at 88% 0%, var(--hs-bg-glow-2), transparent 65%);
   background-attachment: fixed;
-  color: var(--hs-text-primary);
-  font-family: var(--hs-font-sans);
-  -webkit-font-smoothing: antialiased;
   transition: background-color 0.3s var(--hs-ease), color 0.3s var(--hs-ease);
 }
 
@@ -222,6 +227,14 @@ body,
   min-width: 0;
   min-height: 0;
   overflow: hidden auto;
+  scrollbar-gutter: stable;
+}
+
+.hs-segmented-no-motion .ant-segmented,
+.hs-segmented-no-motion .ant-segmented-item,
+.hs-segmented-no-motion .ant-segmented-thumb {
+  transition: none !important;
+  animation: none !important;
 }
 
 @media (forced-colors: none) {
