@@ -9,7 +9,8 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 
-# Runtime logs, plugins, and local user config
+# Runtime logs, plugins, cache, and local user config
+cache/
 log/
 logs/
 plugins/

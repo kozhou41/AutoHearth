@@ -64,7 +64,7 @@ if os.name == "nt" and os.getenv("HSHELM_RUNTIME"):
 
 from hshelm_operator.perception import hs_logging, version
 
-from engine import automation, plugins, resident, schedule, settings, state, system, training
+from engine import arena, automation, plugins, resident, schedule, settings, state, system, training
 
 
 def _q_first(query: dict[str, Any], key: str, default: str = "") -> str:
@@ -133,6 +133,8 @@ def dispatch_request(
                 return system.api_env_status(), 200
             if path == "/api/plugins":
                 return plugins.api_plugins_overview(), 200
+            if path == "/api/arena/status":
+                return arena.api_arena_status(), 200
             if path == "/api/training/overview":
                 return training.api_training_overview(), 200
             if path == "/api/training/cuda/status":
@@ -297,6 +299,14 @@ def dispatch_request(
                 return plugins.api_plugins_reload(payload)
             if path == "/api/plugins/remove":
                 return plugins.api_plugins_remove(payload)
+            if path == "/api/arena/config":
+                return arena.api_arena_save_config(payload), 200
+            if path == "/api/arena/stats/refresh":
+                return arena.api_arena_refresh_stats(payload), 200
+            if path == "/api/arena/start":
+                return arena.api_arena_start(payload), 200
+            if path == "/api/arena/stop":
+                return arena.api_arena_stop(payload), 200
             return {"ok": False, "error": f"未知接口: POST {path}"}, 404
 
         return {"ok": False, "error": f"不支持的方法: {verb}"}, 405
@@ -375,10 +385,16 @@ def _start_background_services() -> None:
     def _deferred_startup() -> None:
         try:
             from hshelm_sim_pilot.planner import ensure_hearthstone_logging
+            from hshelm_operator.perception.arena_log import ensure_arena_log_config
 
             hs_log_status = ensure_hearthstone_logging()
-            if hs_log_status.get("log_config_changed") or hs_log_status.get("client_config_changed"):
-                state.log("SYS", "已自动写入炉石日志配置（Power/LoadingScreen/Decks）；若炉石正在运行，重启后生效。")
+            arena_log_status = ensure_arena_log_config()
+            if (
+                hs_log_status.get("log_config_changed")
+                or hs_log_status.get("client_config_changed")
+                or arena_log_status.get("arena_log_config_changed")
+            ):
+                state.log("SYS", "已自动写入炉石日志配置（Power/LoadingScreen/Decks/Arena）；若炉石正在运行，重启后生效。")
         except Exception as exc:
             state.log("WARN", f"自动配置炉石日志失败（不影响已配置环境）：{exc}")
         try:
@@ -454,7 +470,7 @@ def serve_stdio() -> int:
             if not isinstance(req, dict):
                 continue
             path = str(req.get("path") or "")
-            if path in ("/api/stop", "/api/cancel", "/api/serve/stop"):
+            if path in ("/api/stop", "/api/cancel", "/api/arena/stop", "/api/serve/stop"):
                 # Priority lane so stop / emergency stop NEVER queues behind slow calls
                 threading.Thread(target=_handle_one, args=(req,), name="hs-rpc-priority", daemon=True).start()
             else:

@@ -1207,9 +1207,13 @@ def api_calibrate(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     body = body or {}
     if str(body.get("action") or "").strip().lower() in ("close", "stop"):
         return stop_calibration()
-    if state.CTRL.starting or state.CTRL.automation_thread is not None or state.CTRL.advisor is not None:
-        return {"ok": False, "error": "请停止当前运行再校准。"}
-    result = start_calibration(str(body.get("target") or ""))
+    from . import arena
+
+    with state.CTRL.lock:
+        if (arena.is_arena_busy() or state.CTRL.starting
+                or state.CTRL.automation_thread is not None or state.CTRL.advisor is not None):
+            return {"ok": False, "error": "请停止当前运行再校准。"}
+        result = start_calibration(str(body.get("target") or ""))
     if not result.get("ok"):
         return result
     return {"ok": True, "message": result.get("message", "")}

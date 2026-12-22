@@ -4,7 +4,10 @@
     <meta charset="UTF-8" />
     <script>
       (() => {
-        if (window.hsDesktop?.onOverlay) return;
+        if (window.hsDesktop?.onOverlay) {
+          document.documentElement.dataset.overlay = 'true';
+          return;
+        }
         // Keep the first paint in sync with readInitialThemeMode in App.tsx.
         let mode;
         try {

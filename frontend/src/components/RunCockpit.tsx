@@ -22,6 +22,7 @@ import {
   CheckCircle,
   Copy,
   Crosshair,
+  Crown,
   Cube,
   Eye,
   FlagBanner,
@@ -45,6 +46,7 @@ import {
 } from '@phosphor-icons/react';
 import { api, detectHostPlatform, forceStopAutomation } from '../api';
 import { AccountLogSettings, battleTagInputId } from './AccountLogSettings';
+import { ArenaCockpitPanel, prefetchArenaStatus } from './ArenaCockpitPanel';
 import { HearthPilotEngineModal } from './HearthPilotEngineModal';
 import { ExternalStrategyModal } from './ExternalStrategyModal';
 import { parseLatestStrategy, type matchView } from '../matchView';
@@ -94,6 +96,30 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
   onOpenModelManager,
 }) => {
   const { message } = AntdApp.useApp();
+  const [cockpitMode, setCockpitMode] = useState<'ladder' | 'arena'>(() => {
+    if (status?.arena?.running || status?.arena?.starting) return 'arena';
+    try {
+      const saved = sessionStorage.getItem('hs_cockpit_mode_tab');
+      if (saved === 'arena' || saved === 'ladder') return saved;
+    } catch {
+      // ignore
+    }
+    return 'ladder';
+  });
+  const handleSelectCockpitMode = (next: 'ladder' | 'arena') => {
+    setCockpitMode(next);
+    try {
+      sessionStorage.setItem('hs_cockpit_mode_tab', next);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    if (connected) {
+      void prefetchArenaStatus();
+    }
+  }, [connected]);
   const [classFilter, setClassFilter] = useState<string>('ALL');
   const serverKey = status?.strategy?.key || '';
   const pilotSelected = serverKey.startsWith('hearthpilot:');
@@ -849,8 +875,75 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
     return list;
   }, [connected, status, hsProcessAlive, pilotInfo, hostPlatform, sdkSelected, boxSelected]);
 
+  const arenaRunning = Boolean(status?.arena?.running || status?.arena?.starting);
+
   return (
     <div>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 10,
+          marginBottom: 14,
+        }}
+      >
+        <Segmented
+          size="large"
+          value={cockpitMode}
+          onChange={(v) => handleSelectCockpitMode(v as 'ladder' | 'arena')}
+          options={[
+            {
+              value: 'ladder',
+              label: (
+                <Space size={7} style={{ padding: '2px 6px' }}>
+                  <Sword size={15} weight={cockpitMode === 'ladder' ? 'fill' : 'duotone'} />
+                  <span style={{ fontWeight: 700 }}>天梯</span>
+                  {(isRunning || advising) && (
+                    <Tag bordered={false} color="success" style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}>
+                      {advising ? '只读中' : '运行中'}
+                    </Tag>
+                  )}
+                </Space>
+              ),
+            },
+            {
+              value: 'arena',
+              label: (
+                <Space size={7} style={{ padding: '2px 6px' }}>
+                  <Crown size={15} weight={cockpitMode === 'arena' ? 'fill' : 'duotone'} />
+                  <span style={{ fontWeight: 700 }}>竞技场</span>
+                  {arenaRunning && (
+                    <Tag bordered={false} color="success" style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}>
+                      {status?.arena?.advising_only ? '选牌助手' : '运行中'}
+                    </Tag>
+                  )}
+                </Space>
+              ),
+            },
+          ]}
+        />
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          {cockpitMode === 'arena'
+            ? isWin
+              ? '普通竞技场自动选牌 / 只读选牌助手与对战（支持 HSReplay 公开数据与网易炉石盒子 DOM）'
+              : '普通竞技场自动选牌与只读选牌助手（macOS 仅支持 HSReplay 公开数据，暂不开放自动对战）'
+            : 'HearthPilot / 炉石盒子 / 开放 SDK 传统对战全自动挂机与只读推荐'}
+        </Text>
+      </div>
+
+      {cockpitMode === 'arena' ? (
+        <ArenaCockpitPanel
+          connected={connected}
+          status={status}
+          logs={logs}
+          onRefreshStatus={onRefreshStatus}
+          onClearLocalLogs={onClearLocalLogs}
+          onOpenInitPage={onOpenInitPage}
+        />
+      ) : (
+        <>
       {isWin && status && status.is_admin === false && (status.hs_elevated === true || boxSelected) && (
         <Alert
           type="warning"
@@ -1095,7 +1188,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                 <button
                   type="button"
                   className="hs-mode-cta is-auto"
-                  disabled={Boolean(startNameHint) || !startStrategy || advising || Boolean(busyAction) || !connected}
+                  disabled={Boolean(startNameHint) || !startStrategy || advising || arenaRunning || Boolean(busyAction) || !connected}
                   aria-describedby={startNameHint ? 'cockpit-start-name-hint' : undefined}
                   onClick={() => void executeStart()}
                 >
@@ -1106,14 +1199,16 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                     <span className="hs-mode-title">
                       {busyAction === 'start' ? '启动中…' : '开始挂机'}
                     </span>
-                    <span className="hs-mode-sub">自动操作 · 接管出牌</span>
+                    <span className="hs-mode-sub">
+                      {arenaRunning ? '竞技场任务运行中' : '自动操作 · 接管出牌'}
+                    </span>
                   </span>
                 </button>
 
                 {!boxSelected && <button
                   type="button"
                   className={`hs-mode-cta is-hint ${advising ? 'is-active' : ''}`}
-                  disabled={(!(sdkSelected ? selectedSdkKey : selectedDeck) && !advising) || busyAction === 'start' || !connected}
+                  disabled={(!(sdkSelected ? selectedSdkKey : selectedDeck) && !advising) || arenaRunning || busyAction === 'start' || !connected}
                   onClick={() => void toggleAdvisor()}
                 >
                   <span className="hs-mode-icon">
@@ -1128,7 +1223,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                           : '开启 AI 提示'}
                     </span>
                     <span className="hs-mode-sub">
-                      {advising ? '浮窗运行中 · 点击关闭' : '只读推荐 · 不操作鼠标'}
+                      {arenaRunning ? '竞技场任务运行中' : advising ? '浮窗运行中 · 点击关闭' : '只读推荐 · 不操作鼠标'}
                     </span>
                   </span>
                 </button>}
@@ -1195,7 +1290,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                 <Button
                   size="small"
                   loading={busyAction === 'enter' || Boolean(status?.enter_battle?.running)}
-                  disabled={isRunning || Boolean(status?.restart_hs?.running)}
+                  disabled={isRunning || arenaRunning || Boolean(status?.restart_hs?.running)}
                   icon={<GameController size={14} weight="duotone" />}
                   onClick={handleEnterBattle}
                   style={{ borderRadius: 8 }}
@@ -1214,7 +1309,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                   <Button
                     size="small"
                     loading={busyAction === 'restart_hs' || Boolean(status?.restart_hs?.running)}
-                    disabled={Boolean(status?.enter_battle?.running)}
+                    disabled={arenaRunning || Boolean(status?.enter_battle?.running)}
                     icon={<ArrowsClockwise size={14} />}
                     style={{ borderRadius: 8 }}
                   >
@@ -1232,6 +1327,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                 <Button
                   size="small"
                   loading={busyAction === 'concede'}
+                  disabled={arenaRunning}
                   icon={<FlagBanner size={14} weight="duotone" />}
                   style={{ borderRadius: 8 }}
                 >
@@ -2280,6 +2376,8 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
         }}
         onRefreshStatus={onRefreshStatus}
       />
+        </>
+      )}
     </div>
   );
 };

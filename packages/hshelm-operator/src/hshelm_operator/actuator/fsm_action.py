@@ -6,6 +6,7 @@ import threading
 import time
 
 from hshelm_operator.perception import hs_logging
+from hshelm_operator.paths import resolve_runtime_dir
 
 from hshelm_operator.actuator.fsm_runtime import concede as _fsm_concede, ocr_probes as _fsm_ocr_probes, rank_stop as _fsm_rank_stop
 if sys.platform == "win32":
@@ -65,7 +66,31 @@ def strategy_class(key=None):
 
 _decision_engine = None
 _decision_engine_strategy = None
+runtime_strategy_override = None
 box_stop_reason = ""
+
+
+def set_runtime_strategy_override(strategy_key=None):
+    """Set or clear an ephemeral in-memory strategy override (used by Arena combat without mutating ui_config.json)."""
+    global runtime_strategy_override
+    cleaned = str(strategy_key or "").strip()
+    runtime_strategy_override = cleaned or None
+
+
+def effective_strategy_setting() -> str:
+    """Return `runtime_strategy_override` when active, otherwise persisted `strategy_setting()`."""
+    if runtime_strategy_override:
+        return runtime_strategy_override
+    return strategy_setting()
+
+
+def effective_uses_box_ai(value=None) -> bool:
+    """Check whether the effective strategy uses NetEase HSBox."""
+    if value is not None:
+        return uses_box_ai(value)
+    if runtime_strategy_override:
+        return uses_box_ai(runtime_strategy_override)
+    return uses_box_ai()
 
 
 def get_decision_engine(strategy_key=None):
@@ -73,7 +98,7 @@ def get_decision_engine(strategy_key=None):
     global _decision_engine, _decision_engine_strategy
     from hshelm_operator.runtime import sdk_host
 
-    wanted = strategy_key or strategy_setting()
+    wanted = strategy_key or effective_strategy_setting()
     if _decision_engine is None or _decision_engine_strategy != wanted:
         if _decision_engine is not None:
             try:
@@ -500,7 +525,7 @@ def current_strategy_label():
     盒子AI 走 OCR 读推荐面板，本地卡组走 ai/ 下策略的 search；判据就是
     config.uses_box_ai()，不额外维护 using_hsbox 之类的标志变量。
     """
-    return strategy_label(strategy_setting())
+    return strategy_label(effective_strategy_setting())
 
 
 def _log_current_strategy():
@@ -513,7 +538,7 @@ def _log_current_strategy():
                 "[SYS] 盒子兜底：本地「"
                 f"{fallback['label']}」（连续 {fallback['fail_streak']} 次 / "
                 f"{fallback['stall_seconds']:g}s 无进展时接管）")
-        elif uses_box_ai():
+        elif effective_uses_box_ai():
             print("[SYS] 盒子兜底：未开启")
     except Exception:
         pass
@@ -574,8 +599,8 @@ def initialize_recommendation_automation():
     _box_dom_mulligan_dumped = False
     _box_dom_ocr_fallback = False
 
-    strategy = strategy_setting()
-    box_ai = uses_box_ai(strategy)
+    strategy = effective_strategy_setting()
+    box_ai = effective_uses_box_ai(strategy)
     engine = None
     active_reader = active_mulligan_reader = None
     if box_ai:
@@ -1374,8 +1399,12 @@ def update_log_state():
             and time.time() - _last_snapshot_write
             >= SNAPSHOT_WRITE_INTERVAL):
         _last_snapshot_write = time.time()
-        with open("./log/game_state_snapshot.txt", "w", encoding="utf8") as f:
-            f.write(str(log_state))
+        try:
+            log_dir = resolve_runtime_dir() / "log"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            (log_dir / "game_state_snapshot.txt").write_text(str(log_state), encoding="utf-8")
+        except OSError as exc:
+            warn_print(f"调试快照写入失败，继续读取对局日志：{exc}")
 
     # 注意如果Power.log没有更新, 这个函数依然会返回. 应该考虑到game_state只是被初始化
     # 过而没有进一步更新的可能
@@ -1408,7 +1437,7 @@ def _attach_box_tracker_info(snapshot):
                     return
             except Exception:
                 pass
-    if uses_box_ai() or reader is None:
+    if effective_uses_box_ai() or reader is None:
         return
     read_full = getattr(reader, "read_full_tracker", None)
     if callable(read_full):
@@ -1723,7 +1752,7 @@ def ChoosingCardAction():
     while mulligan_delay_generation != log_state.game_generation:
         waiting_generation = log_state.game_generation
         delay = recommendation_config.mulligan_ready_delay_seconds
-        if not uses_box_ai():
+        if not effective_uses_box_ai():
             _eng = _decision_engine
             _warmup = getattr(_eng, "warmup_async", None)
             if callable(_warmup):
@@ -1878,7 +1907,7 @@ def ChoosingCardAction():
             # 用流程对象上的 box_ai（初始化时已处理“本地策略加载失败回退盒子”）。
             box_ai = getattr(recommendation_flow, "box_ai", None)
             if box_ai is None:
-                box_ai = uses_box_ai()
+                box_ai = effective_uses_box_ai()
             use_mulligan_fallback = bool(
                 box_ai and mulligan_fallback is not None
                 and mulligan_fallback.active)
@@ -3121,14 +3150,15 @@ def _run_automatic_battle_step_with_snapshot(snapshot):
         return None
     # 卡组识别投降：**在 is_my_turn 之前**判定 —— 特征卡往往是对手在他自己
     # 回合打出的，等到我方回合再看就已经晚了。命中就立刻点认输。
-    surrender_hit = _maybe_surrender_by_rules()
+    # Arena has no opt-in for ladder surrender rules or automatic concessions.
+    surrender_hit = None if runtime_strategy_override else _maybe_surrender_by_rules()
     if surrender_hit is not None:
         _my_turn_active = False
         _concede_triggered = True
         _do_concede(reason=f"识别为对方卡组「{surrender_hit['name']}」")
         return None
-    force_concede = _strategy_concede_reason(snapshot)
-    if not force_concede:
+    force_concede = None if runtime_strategy_override else _strategy_concede_reason(snapshot)
+    if not runtime_strategy_override and not force_concede:
         if _decision_engine is not None and hasattr(_decision_engine, "consume_concede_request"):
             if _decision_engine.consume_concede_request():
                 force_concede = "外部策略发起认输"
@@ -3203,7 +3233,7 @@ def _run_automatic_battle_step_with_snapshot(snapshot):
         return None
     # 自动投降：只在我方回合检测（对手回合不计入“连续回合”），
     # 连续低于阈值达到设定回合数则主动认输。
-    if _maybe_concede(snapshot):
+    if not runtime_strategy_override and _maybe_concede(snapshot):
         _do_concede()
         # 认输后不立即返回结算，等上面 is_end 分支（日志 COMPLETE）再计数。
         return None
@@ -3244,6 +3274,8 @@ def Battling():
                 sys.exit(0)
             next_state = run_automatic_battle_step()
             if next_state == FSM_QUITTING_BATTLE:
+                if runtime_strategy_override:
+                    return next_state  # ArenaRunner records Arena results separately.
                 # 对局真正结束才计数：game_count=已完成场数，win_count=胜场。
                 game_count += 1
                 won_game = log_state.my_entity.query_tag("PLAYSTATE") == "WON"

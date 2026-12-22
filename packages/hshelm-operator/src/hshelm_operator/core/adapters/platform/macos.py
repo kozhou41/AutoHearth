@@ -528,19 +528,19 @@ def activate_window(window_id: int, *, settle_seconds: float = 0.12) -> bool:
     except Exception:
         pass
     if ok:
-        _FRONTMOST_CACHE[int(win.window_id)] = (time.monotonic(), True)
         t0 = time.monotonic()
-        deadline = t0 + max(float(settle_seconds), 1.15)
+        deadline = t0 + max(float(settle_seconds), 2.0)
         tried_open = False
         while time.monotonic() < deadline:
             fresh = find_window_by_id(win.window_id) or win
             fcx = int(round(fresh.left + fresh.width * 0.5))
             fcy = int(round(fresh.top + fresh.height * 0.5))
             if point_targets_window(fcx, fcy, fresh.window_id):
+                _FRONTMOST_CACHE[int(win.window_id)] = (time.monotonic(), True)
                 if settle_seconds > 0:
-                    time.sleep(min(0.06, float(settle_seconds)))
+                    time.sleep(min(0.08, float(settle_seconds)))
                 return True
-            if not tried_open and (time.monotonic() - t0) >= 0.28:
+            if not tried_open and (time.monotonic() - t0) >= 0.25:
                 tried_open = True
                 try:
                     import subprocess
@@ -552,7 +552,9 @@ def activate_window(window_id: int, *, settle_seconds: float = 0.12) -> bool:
                 except Exception:
                     pass
             time.sleep(0.045)
-    return ok
+        _FRONTMOST_CACHE.pop(int(win.window_id), None)
+        return False
+    return False
 
 
 def point_targets_window(sx: int, sy: int, window_id: int) -> bool:

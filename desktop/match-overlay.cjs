@@ -4,6 +4,39 @@ const WINDOW_GAP = 8;
 const SIDE_WIDTH = 204;
 const COMPACT_WIDTH = 174;
 
+function arenaOverlayLayout(client, phase) {
+  if (client.width < 480 || client.height < 300) return null;
+  // Hearthstone letterboxes vertically to 16:9 on taller 16:10 displays (e.g. MacBook Retina),
+  // and anchors the 3-choice draft tray inside the centered 4:3 stage of that active viewport.
+  const contentH = Math.min(client.height, Math.round((client.width * 9) / 16));
+  const contentTop = Math.round((client.height - contentH) * 0.5);
+  const stageW = contentH * (4 / 3);
+  const stageLeft = (client.width - stageW) * 0.5;
+
+  const isHero = phase === 'HERO_PICK';
+  const isLegendary = phase === 'LEGENDARY_PACKAGE_PICK';
+  const proportion = isHero ? 0.525 : isLegendary ? 0.555 : 0.54;
+  const offset = Math.min(
+    Math.round(contentTop + contentH * proportion),
+    client.height - 96,
+  );
+
+  // Calibrated to live macOS 16:10 and Windows 16:9 Hearthstone draft trays:
+  // Hero portraits sit slightly wider apart than the 3 cards.
+  const ratios = isHero ? [0.168, 0.382, 0.596] : [0.186, 0.384, 0.582];
+  const slotCenters = ratios.map((r) => Math.round(stageLeft + stageW * r));
+  const plaqueWidth = Math.round(Math.min(184, Math.max(128, stageW * 0.182)));
+
+  return {
+    x: client.x,
+    y: client.y + offset,
+    width: client.width,
+    maxHeight: client.height - offset,
+    slotCenters,
+    plaqueWidth,
+  };
+}
+
 function windowsOverlayLayout(client, frame, gameDisplay, displays, dockRight) {
   const bottom = rect => rect.y + rect.height;
   const right = rect => rect.x + rect.width;
@@ -47,6 +80,50 @@ function windowsOverlayLayout(client, frame, gameDisplay, displays, dockRight) {
   const maxHeight = Math.min(bottom(client), bottom(visibleScreen)) - y - WINDOW_GAP;
   if (rightEdge - left < COMPACT_WIDTH || maxHeight < 80) return null;
   return { x: dockRight ? rightEdge - COMPACT_WIDTH : left, y, width: COMPACT_WIDTH, maxHeight, compact: true };
+}
+
+function darwinSidebarLayout(rect, dockRight = false) {
+  const inset = Math.round(Math.min(8, rect.width * 0.006));
+  const scale = Math.min(rect.height / 1080, rect.width / 1440);
+  const logicalOriginX = (rect.width - 1920 * scale) * 0.5;
+  const safeRight = Math.floor(logicalOriginX + 365 * scale) - 6;
+  const maxSafeWidth = Math.max(212, safeRight - inset);
+  const width = Math.round(Math.min(maxSafeWidth, Math.max(216, Math.min(244, rect.width * 0.16))));
+  const x = dockRight
+    ? Math.round(rect.x + rect.width - width - inset)
+    : Math.round(rect.x) + inset;
+  return {
+    x,
+    y: Math.round(rect.y) + inset,
+    width,
+    maxHeight: Math.round(rect.height) - 2 * inset,
+    compact: false,
+  };
+}
+
+function arenaSidebarLayout(rect, options = {}) {
+  const dockRight = Boolean(options.dockRight);
+  const win32 = Boolean(options.win32);
+  if (win32) {
+    const compact = rect.width < 1180;
+    const width = compact ? COMPACT_WIDTH : SIDE_WIDTH;
+    const left = dockRight ? Math.max(WINDOW_GAP, rect.width - width - WINDOW_GAP) : WINDOW_GAP;
+    return {
+      left,
+      top: WINDOW_GAP,
+      width,
+      maxHeight: Math.max(80, rect.height - 2 * WINDOW_GAP),
+      compact,
+    };
+  }
+  const side = darwinSidebarLayout(rect, dockRight);
+  return {
+    left: side.x - Math.round(rect.x),
+    top: side.y - Math.round(rect.y),
+    width: side.width,
+    maxHeight: side.maxHeight,
+    compact: false,
+  };
 }
 
 function bindMatchOverlay(main, getOverlayIndexPath) {
@@ -142,26 +219,28 @@ function bindMatchOverlay(main, getOverlayIndexPath) {
     const rect = win32 ? screen.screenToDipRect(null, rawRect) : rawRect;
     if (!rect || rect.width < 320 || rect.height < 240) return null;
     const dockRight = Boolean(latest?.dockRight);
+    if (latest.kind === 'arena') {
+      const scores = arenaOverlayLayout(rect, latest.phase);
+      if (!scores) return null;
+      const sidebar = arenaSidebarLayout(rect, { win32, dockRight });
+      return {
+        ...rect,
+        maxHeight: rect.height,
+        draftOffset: scores.y - rect.y,
+        draftLayout: {
+          top: scores.y - rect.y,
+          slotCenters: scores.slotCenters,
+          plaqueWidth: scores.plaqueWidth,
+        },
+        sidebar,
+        compact: sidebar.compact,
+      };
+    }
     if (win32) {
       const frame = game.frame ? screen.screenToDipRect(null, game.frame) : rect;
       return windowsOverlayLayout(rect, frame, screen.getDisplayMatching(rect), screen.getAllDisplays(), dockRight);
     }
-
-    const inset = Math.round(Math.min(8, rect.width * 0.006));
-    const scale = Math.min(rect.height / 1080, rect.width / 1440);
-    const logicalOriginX = (rect.width - 1920 * scale) * 0.5;
-    const safeRight = Math.floor(logicalOriginX + 365 * scale) - 6;
-    const maxSafeWidth = Math.max(212, safeRight - inset);
-    const width = Math.round(Math.min(maxSafeWidth, Math.max(216, Math.min(244, rect.width * 0.16))));
-    const x = dockRight
-      ? Math.round(rect.x + rect.width - width - inset)
-      : Math.round(rect.x) + inset;
-    return {
-      x,
-      y: Math.round(rect.y) + inset,
-      width,
-      maxHeight: Math.round(rect.height) - 2 * inset,
-    };
+    return darwinSidebarLayout(rect, dockRight);
   }
 
   function position(layout = placement()) {
@@ -170,10 +249,12 @@ function bindMatchOverlay(main, getOverlayIndexPath) {
       x: Math.round(layout.x),
       y: Math.round(layout.y),
       width: layout.width,
-      height: Math.max(80, Math.min(Math.round(height), Math.floor(layout.maxHeight))),
+      height: latest.kind === 'arena'
+        ? layout.maxHeight
+        : Math.max(80, Math.min(Math.round(height), Math.floor(layout.maxHeight))),
     };
     const current = panel.getBounds();
-    if (process.platform === 'win32' && current.width !== bounds.width) {
+    if (current.width !== bounds.width) {
       stopRect = null;
       if (interactive) {
         panel.setIgnoreMouseEvents(true, { forward: true });
@@ -210,10 +291,16 @@ function bindMatchOverlay(main, getOverlayIndexPath) {
       if (panel?.isVisible()) hide();
       return;
     }
-    panel.webContents.send('hs:match-data', process.platform === 'win32'
-      ? { ...latest, compact: layout.compact }
-      : latest
-    );
+    const data = latest.kind === 'arena'
+      ? {
+          ...latest,
+          draftOffset: layout.draftOffset,
+          draftLayout: layout.draftLayout,
+          sidebar: layout.sidebar,
+          compact: layout.compact,
+        }
+      : process.platform === 'win32' ? { ...latest, compact: layout.compact } : latest;
+    panel.webContents.send('hs:match-data', data);
     position(layout);
   }
 
@@ -287,7 +374,7 @@ function bindMatchOverlay(main, getOverlayIndexPath) {
   function onLayout(event, measuredHeight, button, viewportWidth) {
     if (event.sender !== panel?.webContents) return;
     height = measuredHeight;
-    stopRect = process.platform !== 'win32' || viewportWidth === panel.getContentBounds().width ? button : null;
+    stopRect = viewportWidth === panel.getContentBounds().width ? button : null;
     position();
   }
 
@@ -304,4 +391,4 @@ function bindMatchOverlay(main, getOverlayIndexPath) {
   });
 }
 
-module.exports = { bindMatchOverlay, windowsOverlayLayout };
+module.exports = { bindMatchOverlay, windowsOverlayLayout, arenaOverlayLayout, darwinSidebarLayout, arenaSidebarLayout };

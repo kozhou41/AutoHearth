@@ -704,6 +704,13 @@ def apply_constants(name: str, log_root: str) -> None:
         CTRL.fsm.HEARTHSTONE_LOG_ROOT = cc.HEARTHSTONE_LOG_ROOT
         CTRL.fsm.log_state.HEARTHSTONE_LOG_ROOT = cc.HEARTHSTONE_LOG_ROOT
         CTRL.fsm.log_state.MY_NAME = cc.YOUR_NAME
+    else:
+        loaded_fsm = sys.modules.get("hshelm_operator.actuator.fsm_action")
+        if loaded_fsm is not None:
+            loaded_fsm.HEARTHSTONE_LOG_ROOT = cc.HEARTHSTONE_LOG_ROOT
+            if getattr(loaded_fsm, "log_state", None) is not None:
+                loaded_fsm.log_state.HEARTHSTONE_LOG_ROOT = cc.HEARTHSTONE_LOG_ROOT
+                loaded_fsm.log_state.MY_NAME = cc.YOUR_NAME
 
 
 def persist_schedule(start_dt: Optional[datetime], end_dt: Optional[datetime]) -> None:

@@ -8,6 +8,10 @@ html[data-overlay], html[data-overlay] body, html[data-overlay] #root {
   --success: #047857;
   --warn: #a35c03;
   --blue: #1d4ed8;
+  --attention: #b45309;
+  --attention-bar: #d97706;
+  --attention-sub: #92400e;
+  --attention-bg: rgba(245, 158, 11, .085);
   --rule: rgba(15, 23, 42, .13);
   background: rgba(248, 250, 252, .95);
   border: 1px solid rgba(255, 255, 255, .85);
@@ -27,6 +31,10 @@ html[data-overlay], html[data-overlay] body, html[data-overlay] #root {
   --success: #55ecaf;
   --warn: #ffc65a;
   --blue: #61afff;
+  --attention: #fbbf24;
+  --attention-bar: #f59e0b;
+  --attention-sub: rgba(253, 224, 71, .85);
+  --attention-bg: rgba(245, 158, 11, .12);
 }
 
 .match-hud header, .hud-meta, .match-hud h2, .hud-live,
@@ -50,6 +58,7 @@ html[data-overlay], html[data-overlay] body, html[data-overlay] #root {
   cursor: pointer;
 }
 .hud-live { margin-left: auto; color: var(--success); font-size: 11px; font-weight: 600; gap: 3px; white-space: nowrap; flex-shrink: 0; }
+.hud-live[data-idle] { color: var(--hs-text-secondary); }
 .hud-live::before { content: ''; width: 6px; height: 6px; background: currentColor; border-radius: 50%; }
 .match-hud [role="alert"] { padding-bottom: 6px; color: var(--warn); font-size: 11px; }
 .hud-meta, .match-hud section { padding: 7px 0; border-top: 1px solid var(--rule); }
@@ -69,6 +78,24 @@ html[data-overlay], html[data-overlay] body, html[data-overlay] #root {
 .hud-advice strong.long { font-size: 12px; line-height: 1.44; }
 .hud-advice .hud-next { display: block; margin-top: 4px; font-size: 11px; line-height: 1.38; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
 .hud-advice span { margin-right: 4px; }
+.match-hud section[data-attention]:first-of-type h2,
+.match-hud section[data-attention] h2,
+.match-hud section[data-attention] h2 svg {
+  color: var(--attention);
+}
+.match-hud section[data-attention] .hud-advice {
+  border-left-color: var(--attention-bar);
+  background: var(--attention-bg);
+  padding: 5px 8px;
+  border-radius: 0 6px 6px 0;
+}
+.match-hud section[data-attention] .hud-advice strong {
+  color: var(--attention);
+}
+.match-hud section[data-attention] .hud-advice .hud-next {
+  color: var(--attention-sub);
+  font-weight: 500;
+}
 .hud-row { min-height: 20px; margin: 0 -4px; padding: 2px 4px; gap: 5px; }
 .hud-row time { font: 10px var(--hs-font-mono); flex: none; padding-top: 2px; }
 .hud-row[data-active="true"] { background: var(--hs-accent-soft); border-radius: 5px; }
@@ -87,3 +114,288 @@ html[data-overlay], html[data-overlay] body, html[data-overlay] #root {
 .match-hud[data-compact] .hud-live, .match-hud[data-compact] .hud-meta { font-size: 10.5px; }
 .match-hud[data-compact] .hud-meta, .match-hud[data-compact] section { padding-block: 5px; }
 .match-hud[data-compact] .hud-advice strong { font-size: 12px; }
+
+.arena-overlay {
+  position: relative;
+  height: 100vh;
+  pointer-events: none;
+  user-select: none;
+}
+
+.arena-sidebar {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  width: clamp(212px, 16%, 244px);
+  max-height: calc(100vh - 16px);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.arena-sidebar .ant-btn {
+  pointer-events: auto;
+}
+
+/* Compact live mana curve in the Arena sidebar */
+.hud-curve-section h2 {
+  justify-content: space-between;
+}
+.hud-curve-bars {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 3px;
+  align-items: end;
+  padding-top: 2px;
+}
+.hud-curve-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+.hud-curve-num {
+  font-size: 9.5px;
+  line-height: 1;
+  min-height: 10px;
+  font-weight: 600;
+  color: var(--hs-text-primary);
+}
+.hud-curve-track {
+  width: 100%;
+  height: 24px;
+  border-radius: 3px;
+  background: rgba(100, 116, 139, .18);
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+.hud-curve-fill {
+  width: 100%;
+  background: linear-gradient(180deg, #3b82f6 0%, #1d4ed8 100%);
+  border-radius: 2px 2px 0 0;
+  transition: height 180ms ease;
+}
+[data-theme="dark"] .hud-curve-fill {
+  background: linear-gradient(180deg, #60a5fa 0%, #2563eb 100%);
+}
+.hud-curve-bin {
+  font-size: 9.5px;
+  line-height: 1;
+  color: var(--hs-text-secondary);
+}
+
+/* HdtArenaHelper-inspired riveted Hearthstone score plaques */
+.arena-draft-hud {
+  position: absolute;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  justify-items: center;
+  width: 51.09%;
+  margin-inline-start: 18.46%;
+  font-family: var(--hs-font-sans);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  user-select: none;
+}
+
+.arena-draft-hud--positioned {
+  display: block;
+  left: 0;
+  width: 100%;
+  margin-inline-start: 0;
+}
+
+.arena-draft-hud--positioned .arena-plaque {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+}
+
+.arena-plaque {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: min(calc(100% - 8px), 178px);
+}
+
+.arena-plaque-plate {
+  position: relative;
+  min-width: 96px;
+  padding: 5px 16px 6px;
+  border-radius: 6px;
+  border: 2px solid #6b4b3e;
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(168, 112, 84, .22), transparent 64%),
+    linear-gradient(180deg, #3d241f 0%, #281613 58%, #1a0d0b 100%);
+  box-shadow:
+    0 5px 14px rgba(0, 0, 0, .62),
+    inset 0 1px 0 rgba(255, 224, 194, .22),
+    inset 0 -2px 5px rgba(0, 0, 0, .55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.arena-plaque[data-chosen] .arena-plaque-plate {
+  border-color: #f5b942;
+  background:
+    radial-gradient(ellipse at 50% 108%, rgba(249, 115, 22, .58), transparent 68%),
+    radial-gradient(ellipse at 50% 0%, rgba(251, 191, 36, .28), transparent 60%),
+    linear-gradient(180deg, #4b261b 0%, #2e1510 56%, #1d0c09 100%);
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, .72),
+    0 0 14px rgba(245, 158, 11, .45),
+    inset 0 1px 0 rgba(254, 240, 138, .42),
+    inset 0 -2px 6px rgba(234, 88, 12, .45);
+}
+
+.plaque-rivet {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #d6c3b6 0%, #7c6257 60%, #2b1d18 100%);
+  box-shadow: 0 1px 1px rgba(0, 0, 0, .65);
+}
+.plaque-rivet.tl { top: 4px; left: 5px; }
+.plaque-rivet.tr { top: 4px; right: 5px; }
+.plaque-rivet.bl { bottom: 4px; left: 5px; }
+.plaque-rivet.br { bottom: 4px; right: 5px; }
+
+.arena-plaque[data-chosen] .plaque-rivet {
+  background: radial-gradient(circle at 35% 35%, #fef08a 0%, #d97706 65%, #451a03 100%);
+}
+
+.arena-plaque-score {
+  color: #fffaf0;
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  text-shadow:
+    0 2px 3px rgba(0, 0, 0, .9),
+    0 0 1px rgba(0, 0, 0, .95);
+}
+
+.arena-plaque[data-chosen] .arena-plaque-score {
+  color: #fffbeb;
+  text-shadow:
+    0 2px 4px rgba(0, 0, 0, .95),
+    0 0 10px rgba(251, 191, 36, .45);
+}
+
+.arena-plaque-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #fbbf24 0%, #d97706 100%);
+  color: #1c0f06;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.1;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .45);
+}
+
+.arena-plaque-caption {
+  width: 100%;
+  padding: 4px 7px 5px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, .14);
+  background: rgba(14, 12, 16, .88);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .55);
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.arena-plaque[data-chosen] .arena-plaque-caption {
+  border-color: rgba(251, 191, 36, .58);
+  background: rgba(20, 14, 13, .92);
+}
+
+.arena-plaque-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.25;
+}
+
+.arena-plaque-name {
+  font-weight: 700;
+  color: #ffffff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.arena-plaque-wr {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #93c5fd;
+}
+
+.arena-plaque[data-chosen] .arena-plaque-wr {
+  color: #fde68a;
+}
+
+.arena-plaque-deltas {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+
+.plaque-chip {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.28;
+  white-space: nowrap;
+}
+
+.plaque-chip.tone-flat {
+  background: rgba(148, 163, 184, .18);
+  color: #cbd5e1;
+}
+
+.plaque-chip.tone-pos {
+  background: rgba(16, 185, 129, .22);
+  color: #6ee7b7;
+}
+
+.plaque-chip.tone-neg {
+  background: rgba(239, 68, 68, .22);
+  color: #fca5a5;
+}
+
+.plaque-chip.tone-gold {
+  background: rgba(245, 158, 11, .22);
+  color: #fcd34d;
+}
+
+.arena-plaque-subline {
+  font-size: 9.5px;
+  line-height: 1.25;
+  color: #cbd5e1;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  .arena-plaque-score { font-size: 17px; }
+  .arena-plaque-caption { padding: 3px 5px; }
+  .plaque-chip { font-size: 9px; }
+}

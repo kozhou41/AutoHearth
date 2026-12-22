@@ -1,4 +1,7 @@
 import type {
+  ArenaConfig,
+  ArenaPublicStatsInfo,
+  ArenaStatusResponse,
   AutoSurrenderConfig,
   ConcedeConfig,
   DecodedDeckDetail,
@@ -210,15 +213,21 @@ async function requestJson<T>(path: string, init?: RequestInit, timeoutMs = 1200
 
 export async function forceStopAutomation(options?: {
   includeCancel?: boolean;
+  arena?: boolean;
   onEscalate?: () => void;
 }): Promise<{ ok: boolean; forced: boolean; message: string; error?: string }> {
   const includeCancel = Boolean(options?.includeCancel);
+  const arenaOnly = Boolean(options?.arena);
   let gracefulOk = false;
   let gracefulMsg = '';
   let lastError = '';
 
   try {
-    const res = includeCancel ? await api.cancelAll() : await api.stop('now');
+    const res = includeCancel
+      ? await api.cancelAll()
+      : arenaOnly
+        ? await api.stopArena('now')
+        : await api.stop('now');
     if (res.ok) {
       gracefulOk = true;
       gracefulMsg = res.message || (includeCancel ? '已触发全局急停' : '正在立即停止挂机');
@@ -235,7 +244,7 @@ export async function forceStopAutomation(options?: {
       await new Promise((r) => window.setTimeout(r, 250));
       try {
         const st = await api.getStatus();
-        if (!st.running && !st.starting) {
+        if (!st.running && !st.starting && !st.arena?.running && !st.arena?.starting) {
           return { ok: true, forced: false, message: gracefulMsg };
         }
       } catch {
@@ -249,7 +258,7 @@ export async function forceStopAutomation(options?: {
       await api.cancelAll();
       await new Promise((r) => window.setTimeout(r, 700));
       const st = await api.getStatus();
-      if (!st.running && !st.starting) {
+      if (!st.running && !st.starting && !st.arena?.running && !st.arena?.starting) {
         return { ok: true, forced: false, message: gracefulMsg || '已强制中止挂机' };
       }
     } catch {
@@ -276,7 +285,7 @@ export async function forceStopAutomation(options?: {
   }
 
   if (gracefulOk) {
-    return { ok: true, forced: false, message: gracefulMsg };
+    return { ok: false, forced: false, message: '', error: '已发送停止请求，尚未确认任务退出' };
   }
   return { ok: false, forced: false, message: '', error: lastError || '停止失败，请重试' };
 }
@@ -914,4 +923,30 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ key, delete_files: deleteFiles }),
     }),
+
+  // ---------------- Arena Auto-Draft & Auto-Battle ----------------
+  getArenaStatus: () => requestJson<ArenaStatusResponse>('/api/arena/status', undefined, 5000),
+
+  saveArenaConfig: (cfg: Partial<ArenaConfig>) =>
+    requestJson<ApiResult & { config?: ArenaConfig }>('/api/arena/config', {
+      method: 'POST',
+      body: JSON.stringify(cfg),
+    }),
+
+  refreshArenaStats: () =>
+    requestJson<ApiResult & { public_stats?: ArenaPublicStatsInfo }>(
+      '/api/arena/stats/refresh',
+      { method: 'POST', body: '{}' },
+      30000
+    ),
+
+  startArena: (payload?: Partial<ArenaConfig> & { advising_only?: boolean }) =>
+    requestJson<ApiResult & { need_elevation?: boolean; status?: ArenaStatusResponse }>(
+      '/api/arena/start',
+      { method: 'POST', body: JSON.stringify(payload || {}) },
+      15000
+    ),
+
+  stopArena: (mode: 'now' | 'after_game' | 'cancel_after_game' = 'now') =>
+    requestJson<ApiResult>('/api/arena/stop', { method: 'POST', body: JSON.stringify({ mode }) }, 4000),
 };

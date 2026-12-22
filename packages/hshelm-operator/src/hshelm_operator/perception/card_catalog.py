@@ -17,6 +17,7 @@ cardId。这个模块负责两边互通：
 
 import difflib
 import json
+import re
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -439,6 +440,303 @@ class CardCatalog:
             card_id = str(card.get("id") or "")
             if card_id and card_id not in ids:
                 ids.append(card_id)
+        cost = first.get("cost")
+        try:
+            cost = int(cost) if cost is not None else None
+        except (TypeError, ValueError):
+            cost = None
+        return CardHit(
+            name=str(first.get("name") or "").strip(),
+            ids=tuple(ids),
+            card_class=str(first.get("cardClass") or "NEUTRAL"),
+            card_type=str(first.get("type") or ""),
+            cost=cost,
+        )
+
+    def raw_cards_dict(self) -> dict[str, dict]:
+        """返回 `{card_id: raw_card_dict}` 只读映射视图，供竞技场离线评分与稀有度判定复用。"""
+        return self._by_id
+
+    def resolve_hero_class(self, text_or_card_id) -> str:
+        """从英雄 CardID（如 HERO_08a）、职业中英文名或英雄角色名解析 11 职业枚举。"""
+        if text_or_card_id is None:
+            return ""
+        raw = str(text_or_card_id).strip()
+        if not raw:
+            return ""
+
+        upper = raw.upper()
+        # 1) 直接是 HERO_xx 皮肤或卡牌 ID
+        card = self._by_id.get(raw) or self._by_id.get(upper)
+        if card is not None:
+            cls = str(card.get("cardClass") or "").upper()
+            if cls in CLASS_ENUM_TO_ZH and cls != "NEUTRAL":
+                return cls
+
+        hero_prefix_map = {
+            "HERO_01": "WARRIOR",
+            "HERO_02": "SHAMAN",
+            "HERO_03": "ROGUE",
+            "HERO_04": "PALADIN",
+            "HERO_05": "HUNTER",
+            "HERO_06": "DRUID",
+            "HERO_07": "WARLOCK",
+            "HERO_08": "MAGE",
+            "HERO_09": "PRIEST",
+            "HERO_10": "DEMONHUNTER",
+            "HERO_11": "DEATHKNIGHT",
+        }
+        for prefix, cls_enum in hero_prefix_map.items():
+            if upper.startswith(prefix):
+                return cls_enum
+
+        # 2) 标准职业名 / 常见简称
+        parsed = parse_class(raw)
+        if parsed and parsed != "NEUTRAL":
+            return parsed
+
+        # 3) OCR 行包含职业中文名（例如「吉安娜 · 法师」「死亡骑士」）
+        # 按长度降序匹配，避免短词误抢
+        for zh_name, cls_enum in sorted(CLASS_ZH_TO_ENUM.items(), key=lambda kv: len(kv[0]), reverse=True):
+            if cls_enum != "NEUTRAL" and zh_name in raw:
+                return cls_enum
+
+        # 4) 英雄角色本名（如「吉安娜·普罗德摩尔」「巫妖王」「雷克萨」「瓦莉拉」）
+        key = normalize(raw)
+        if len(key) < 2:
+            return ""
+        exact_group = self._by_name.get(key, [])
+        for c in exact_group:
+            if str(c.get("type") or "").upper() == "HERO":
+                cls = str(c.get("cardClass") or "").upper()
+                if cls in CLASS_ENUM_TO_ZH and cls != "NEUTRAL":
+                    return cls
+
+        # 前缀或包含匹配可收集英雄名（如「吉安娜」->「吉安娜·普罗德摩尔」）
+        for norm_name, group in self._by_name.items():
+            if len(key) >= 2 and (norm_name.startswith(key) or key in norm_name):
+                for c in group:
+                    if (
+                        str(c.get("type") or "").upper() == "HERO"
+                        and str(c.get("id") or "").upper().startswith("HERO_")
+                    ):
+                        cls = str(c.get("cardClass") or "").upper()
+                        if cls in CLASS_ENUM_TO_ZH and cls != "NEUTRAL":
+                            return cls
+        return ""
+
+    def resolve_arena_card(
+        self,
+        text,
+        *,
+        hero_class: str = "",
+        pool_ids: Optional[frozenset] = None,
+    ) -> Optional[CardHit]:
+        """将竞技场 OCR 识别出的卡名（或直接的 cardId）解析为最优 `CardHit`。
+
+        优先命中当前公开竞技场卡池 `pool_ids`（兼容时光酒馆专属卡如 `TOT_332`「姆诺兹多」
+        以及核心系列重印 ID 对齐），并在 OCR 存在 1 字误差时结合卡池与职业消歧。
+        """
+        if text is None:
+            return None
+        raw = str(text).strip()
+        if not raw:
+            return None
+
+        by_id = self._by_id.get(raw) or self._by_id.get(raw.upper())
+        if by_id is not None:
+            return self._hit_for_arena_group([by_id], hero_class=hero_class, pool_ids=pool_ids)
+
+        key = normalize(raw)
+        if not key:
+            return None
+
+        # 精确卡名命中
+        if key in self._by_name:
+            hit = self._hit_for_arena_group(
+                self._by_name[key],
+                hero_class=hero_class,
+                pool_ids=pool_ids,
+            )
+            if hit is not None:
+                return hit
+
+        if len(key) < 2:
+            return None
+
+        # 模糊匹配：同时考虑文本相似度、是否在当期竞技场卡池内、以及职业归属
+        hero_cls_upper = str(hero_class or "").strip().upper()
+        candidates = [
+            norm
+            for norm in self._display_names
+            if abs(len(norm) - len(key)) <= max(2, len(key) // 2)
+        ]
+        close = difflib.get_close_matches(key, candidates, n=8, cutoff=0.62)
+        if not close:
+            return None
+
+        best_choice: Optional[tuple[float, float, CardHit]] = None
+        second_effective = 0.0
+        for norm in close:
+            group = self._by_name.get(norm, [])
+            hit = self._hit_for_arena_group(group, hero_class=hero_cls_upper, pool_ids=pool_ids)
+            if hit is None:
+                continue
+            ratio = difflib.SequenceMatcher(None, key, norm).ratio()
+            bonus = 0.0
+            if pool_ids and any(cid in pool_ids for cid in hit.ids):
+                bonus += 0.06
+            if hero_cls_upper and hit.card_class in (hero_cls_upper, "NEUTRAL"):
+                bonus += 0.02
+            eff = ratio + bonus
+            if best_choice is None or eff > best_choice[0]:
+                if best_choice is not None:
+                    second_effective = max(second_effective, best_choice[0])
+                best_choice = (eff, ratio, hit)
+            else:
+                second_effective = max(second_effective, eff)
+
+        if best_choice is None:
+            return None
+        eff_score, raw_ratio, best_hit = best_choice
+        if raw_ratio < 0.64:
+            return None
+        if second_effective > 0 and (eff_score - second_effective) < 0.04 and raw_ratio < 0.82:
+            return None
+        return best_hit
+
+    def _get_arena_body_index(self) -> list[tuple[str, frozenset[str], str, str, str]]:
+        cached = getattr(self, "_arena_body_index_cache", None)
+        if cached is not None:
+            return cached
+        entries: list[tuple[str, frozenset[str], str, str, str]] = []
+        seen_key_body: set[tuple[str, str]] = set()
+        for cid, card in self._by_id.items():
+            ctype = str(card.get("type") or "").upper()
+            if ctype in ("ENCHANTMENT", "HERO_POWER", "HERO"):
+                continue
+            if not (bool(card.get("collectible")) and is_ladder_playable(card)):
+                continue
+            name_key = normalize(card.get("name"))
+            if not name_key:
+                continue
+            raw_text = re.sub(r"<[^>]+>|\[x\]|\$|#", "", str(card.get("text") or ""))
+            norm_body = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", raw_text)
+            if len(norm_body) < 6:
+                continue
+            dedupe = (name_key, norm_body)
+            if dedupe in seen_key_body:
+                continue
+            seen_key_body.add(dedupe)
+            bigrams = frozenset(norm_body[i : i + 2] for i in range(len(norm_body) - 1))
+            cls = str(card.get("cardClass") or "NEUTRAL").upper()
+            entries.append((norm_body, bigrams, cls, name_key, cid))
+        self._arena_body_index_cache = entries
+        return entries
+
+    def resolve_arena_card_by_body(
+        self,
+        body_text: str,
+        *,
+        hero_class: str = "",
+        pool_ids: Optional[frozenset] = None,
+    ) -> Optional[CardHit]:
+        """Resolve an Arena draft card from its OCR'd description body when curved banner OCR misses the name."""
+        norm_q = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", str(body_text or ""))
+        if len(norm_q) < 6:
+            return None
+        q_bigrams = frozenset(norm_q[i : i + 2] for i in range(len(norm_q) - 1))
+        if not q_bigrams:
+            return None
+
+        hero_cls_upper = str(hero_class or "").strip().upper()
+        pool = pool_ids or frozenset()
+        best_by_name: dict[str, tuple[float, float]] = {}
+
+        for norm_body, bigrams, cls, name_key, cid in self._get_arena_body_index():
+            if hero_cls_upper and cls not in (hero_cls_upper, "NEUTRAL"):
+                continue
+            inter = len(q_bigrams & bigrams)
+            if inter == 0:
+                continue
+            raw_score = inter / max(len(q_bigrams), len(bigrams))
+            if raw_score < 0.45:
+                continue
+            group = self._by_name.get(name_key, [])
+            in_pool = bool(pool and (cid in pool or any(str(c.get("id") or "") in pool for c in group)))
+            eff = raw_score + (0.08 if in_pool else 0.0) + (0.03 if hero_cls_upper and cls == hero_cls_upper else 0.0)
+            prev = best_by_name.get(name_key)
+            if prev is None or eff > prev[0]:
+                best_by_name[name_key] = (eff, raw_score)
+
+        if not best_by_name:
+            return None
+        ranked = sorted(best_by_name.items(), key=lambda item: item[1][0], reverse=True)
+        top_name, (top_eff, top_raw) = ranked[0]
+        if top_raw < 0.52:
+            return None
+        if len(ranked) >= 2:
+            second_eff = ranked[1][1][0]
+            if (top_eff - second_eff) < 0.06 and top_raw < 0.78:
+                return None
+        return self._hit_for_arena_group(
+            self._by_name.get(top_name, []),
+            hero_class=hero_cls_upper,
+            pool_ids=pool_ids,
+        )
+
+    @staticmethod
+    def _hit_for_arena_group(
+        group,
+        *,
+        hero_class: str = "",
+        pool_ids: Optional[frozenset] = None,
+    ) -> Optional[CardHit]:
+        if not group:
+            return None
+        non_enchant = [
+            c
+            for c in group
+            if str(c.get("type") or "").upper() not in ("ENCHANTMENT", "HERO_POWER", "HERO")
+        ]
+        working = non_enchant or [
+            c for c in group if str(c.get("type") or "").upper() != "ENCHANTMENT"
+        ]
+        if not working:
+            return None
+
+        hero_cls = str(hero_class or "").strip().upper()
+        pool = pool_ids or frozenset()
+
+        # 仅保留当期公开卡池显式包含的卡牌（如 TOT_332 时光酒馆附属卡）或真实可收集对战卡（排除 LOOTA_Warrior_07「嘲讽」等地城/冒险非收集衍生卡）
+        playable = [
+            c
+            for c in working
+            if (str(c.get("id") or "") in pool) or (bool(c.get("collectible")) and is_ladder_playable(c))
+        ]
+        if not playable:
+            return None
+        working = playable
+
+        def _rank_key(c: dict) -> tuple[int, int, int]:
+            cid = str(c.get("id") or "")
+            c_cls = str(c.get("cardClass") or "NEUTRAL").upper()
+            in_pool = 0 if (pool and cid in pool) else 1
+            cls_fit = (
+                0
+                if (not hero_cls or c_cls in (hero_cls, "NEUTRAL"))
+                else 1
+            )
+            ladder_ok = 0 if is_ladder_playable(c) else 1
+            return (in_pool, cls_fit, ladder_ok)
+
+        ordered = sorted(working, key=_rank_key)
+        first = ordered[0]
+        ids: list[str] = []
+        for card in ordered:
+            cid = str(card.get("id") or "")
+            if cid and cid not in ids:
+                ids.append(cid)
         cost = first.get("cost")
         try:
             cost = int(cost) if cost is not None else None

@@ -390,13 +390,24 @@ function ensureSeededRuntimeWorkspace(seedDir) {
         : '0';
       const coreStamp = [
         'desktop/engine/rpc_server.py',
+        'desktop/engine/arena.py',
         'desktop/engine/automation.py',
         'desktop/engine/resident.py',
         'desktop/engine/settings.py',
         'desktop/engine/state.py',
         'desktop/engine/system.py',
+        'packages/hshelm-protocol/src/hshelm_protocol/__init__.py',
+        'packages/hshelm-protocol/src/hshelm_protocol/interfaces.py',
         'packages/hshelm-protocol/src/hshelm_protocol/models.py',
+        'packages/hshelm-protocol/src/hshelm_protocol/arena.py',
         'packages/hshelm-operator/src/hshelm_operator/actuator/fsm_action.py',
+        'packages/hshelm-operator/src/hshelm_operator/actuator/arena_runner.py',
+        'packages/hshelm-operator/src/hshelm_operator/perception/arena_log.py',
+        'packages/hshelm-operator/src/hshelm_operator/perception/arena_vision.py',
+        'packages/hshelm-operator/src/hshelm_operator/perception/card_catalog.py',
+        'packages/hshelm-strategies/src/hshelm_strategies/__init__.py',
+        'packages/hshelm-strategies/src/hshelm_strategies/arena/hsreplay_feed.py',
+        'packages/hshelm-strategies/src/hshelm_strategies/arena/scorer.py',
         'packages/hshelm-operator/src/hshelm_operator/core/adapters/platform/macos.py',
         'packages/hshelm-operator/src/hshelm_operator/core/application/consumed_actions.py',
         'packages/hshelm-operator/src/hshelm_operator/core/application/recommendation_flow.py',
@@ -463,6 +474,7 @@ function ensureSeededRuntimeWorkspace(seedDir) {
 
     const rootPreserveNames = new Set([
       '.venv',
+      'cache',
       'logs',
       'log',
       'plugins',
@@ -1289,7 +1301,8 @@ async function createMainWindow() {
         try {
           const resp = await rpcBridge.request({ method: 'GET', path: '/api/status', timeoutMs: 450 });
           const st = resp && resp.data;
-          busy = Boolean(st && (st.running || st.advising || st.phase === 'waiting' || st.training_running));
+          const arenaBusy = Boolean(st && st.arena && (st.arena.running || st.arena.starting));
+          busy = Boolean(st && (st.running || st.advising || arenaBusy || st.phase === 'waiting' || st.training_running));
         } catch {
           busy = false;
         }

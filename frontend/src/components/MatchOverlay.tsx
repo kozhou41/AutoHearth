@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { Button, ConfigProvider, theme } from 'antd';
 import {
   Check, CircleNotch, FileText, Sparkle, Stop, TerminalWindow, Warning,
@@ -6,6 +6,53 @@ import {
 import { forceStopAutomation } from '../api';
 import type { Operation, OverlayData } from '../matchView';
 import './matchOverlay.css';
+
+const compactTime = (t: string) => (t && t.length >= 8 ? t.slice(3, 8) : t);
+
+function HudHeader({ status, idle, children }: { status: string; idle?: boolean; children?: ReactNode }) {
+  return (
+    <header>
+      <img src="./logo.png" width="18" height="18" alt="" />
+      <strong>炉石星舵</strong>
+      <span className="hud-live" data-idle={idle || undefined}>{status}</span>
+      {children}
+    </header>
+  );
+}
+
+function HudMeta({ name, progress, phase }: { name: string; progress?: string | null; phase: string }) {
+  return (
+    <div className="hud-meta">
+      <span>{name}</span>{progress ? <span>·{progress}</span> : null}
+      <span>{phase}</span>
+    </div>
+  );
+}
+
+function HudAdvice({ title, text, detail, metric, attention }: {
+  title: string;
+  text: string;
+  detail?: ReactNode;
+  metric?: ReactNode;
+  attention?: boolean;
+}) {
+  // Separate structured mulligan advice and respect explicit line breaks.
+  const lines = text.split(/\r?\n/)
+    .flatMap((part) => (part.includes('｜') || part.includes(' | ') ? part.split(/\s*[｜|]\s*/) : [part]))
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return (
+    <section data-attention={attention || undefined}>
+      <h2><Sparkle weight="fill" size={14} />{title}{metric}</h2>
+      <div className="hud-advice">
+        <strong className={text.length > 14 || lines.length > 1 ? 'long' : undefined}>
+          {lines.join('\n')}
+        </strong>
+        {detail && <div className="hud-next">{detail}</div>}
+      </div>
+    </section>
+  );
+}
 
 function Result({ value }: { value: Operation['result'] }) {
   const active = value === '执行中' || value === '待确认';
@@ -18,45 +65,44 @@ function Result({ value }: { value: Operation['result'] }) {
   );
 }
 
-function MatchPanel({ data }: { data: OverlayData }) {
-  const panel = useRef<HTMLElement>(null);
+function HudOperations({ rows }: { rows: Operation[] }) {
+  return (
+    <section>
+      <h2><TerminalWindow size={14} />操作日志</h2>
+      {rows.map(({ time, action, result }, index) => (
+        <div key={index} className="hud-row" data-active={result === '执行中'}>
+          <time>{compactTime(time)}</time><span>{action}</span><Result value={result} />
+        </div>
+      ))}
+      {!rows.length && <div className="hud-empty">等待首次操作</div>}
+    </section>
+  );
+}
+
+function HudEvents({ title, emptyText, rows }: {
+  title: string;
+  emptyText: string;
+  rows: Array<{ time: string; text: string }>;
+}) {
+  return (
+    <section>
+      <h2><FileText size={14} />{title}</h2>
+      {rows.map(({ time, text }, index) => (
+        <div key={index} className="hud-row"><time>{compactTime(time)}</time><span>{text}</span></div>
+      ))}
+      {!rows.length && <div className="hud-empty">{emptyText}</div>}
+    </section>
+  );
+}
+
+function useOverlayStop(id: string, automatic: boolean, arena = false) {
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState('');
-  const { dark, automatic, compact, standby, statusHint, phase, turn, deck, plan, operations, events } = data;
 
   useEffect(() => {
     setStopping(false);
     setError('');
-  }, [data.id, automatic]);
-  const [first, ...next] = plan.steps;
-  const fallbackAdvice = standby
-    ? statusHint || '备战中，等待进入对局…'
-    : phase === '对手回合'
-      ? (automatic ? '等待对手操作，我方回合自动接管' : '等待对手操作，轮到我方自动更新推荐')
-      : phase === '起手换牌'
-        ? '正在分析起手手牌并准备换牌…'
-        : '等待推荐…';
-  const rawAdvice = first || plan.mulliganSummary || fallbackAdvice;
-  // Respect explicit newlines; also split structured "保留 [...] ｜ 替换 [...]" lines cleanly.
-  const adviceLines = rawAdvice
-    .split(/\r?\n/)
-    .flatMap((part) => (part.includes('｜') || part.includes(' | ') ? part.split(/\s*[｜|]\s*/) : [part]))
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const isLongAdvice = rawAdvice.length > 14 || adviceLines.length > 1;
-
-  useLayoutEffect(() => {
-    const element = panel.current!;
-    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-    const measure = () => {
-      const rect = element.querySelector('button')?.getBoundingClientRect();
-      window.hsDesktop?.overlayLayout?.(element.offsetHeight, rect?.toJSON() ?? null, window.innerWidth);
-    };
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    measure();
-    return () => observer.disconnect();
-  }, [dark, automatic, compact, stopping, error]);
+  }, [id, automatic]);
 
   async function stop() {
     if (stopping) return;
@@ -64,6 +110,7 @@ function MatchPanel({ data }: { data: OverlayData }) {
     setError('');
     try {
       const result = await forceStopAutomation({
+        arena,
         onEscalate: () => setError('引擎阻塞，正在强制重置…'),
       });
       if (!result.ok) throw new Error(result.error || '停止失败，请重试');
@@ -75,62 +122,353 @@ function MatchPanel({ data }: { data: OverlayData }) {
     }
   }
 
-  const compactTime = (t: string) => (t && t.length >= 8 ? t.slice(3, 8) : t);
+  return { stopping, error, stop };
+}
+
+function useOverlayLayoutSync(
+  elementRef: RefObject<HTMLElement | null>,
+  dark: boolean,
+  deps: readonly unknown[],
+) {
+  useLayoutEffect(() => {
+    const element = elementRef.current;
+    if (!element) return;
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    const measure = () => {
+      const rect = element.querySelector('button')?.getBoundingClientRect();
+      window.hsDesktop?.overlayLayout?.(
+        Math.max(element.offsetHeight, 80),
+        rect?.toJSON() ?? null,
+        window.innerWidth,
+      );
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    window.addEventListener('resize', measure);
+    measure();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dark, ...deps]);
+}
+
+function MatchPanel({ data }: { data: Extract<OverlayData, { kind: 'match' }> }) {
+  const panel = useRef<HTMLElement>(null);
+  const { dark, automatic, compact, standby, statusHint, phase, turn, deck, plan, operations, events } = data;
+  const { stopping, error, stop } = useOverlayStop(data.id, automatic, false);
+
+  const [first, ...next] = plan.steps;
+  const fallbackAdvice = standby
+    ? statusHint || '备战中，等待进入对局…'
+    : phase === '对手回合'
+      ? (automatic ? '等待对手操作，我方回合自动接管' : '等待对手操作，轮到我方自动更新推荐')
+      : phase === '起手换牌'
+        ? '正在分析起手手牌并准备换牌…'
+        : '等待推荐…';
+  const rawAdvice = first || plan.mulliganSummary || fallbackAdvice;
+
+  useOverlayLayoutSync(panel, dark, [automatic, compact, stopping, error]);
 
   return (
     <ConfigProvider theme={{ algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm }}>
       <aside className="match-hud" data-compact={compact || undefined} ref={panel}>
-        <header>
-          <img src="./logo.png" width="18" height="18" alt="" />
-          <strong>炉石星舵</strong>
-          <span className="hud-live">{automatic ? '挂机' : '只读'}</span>
+        <HudHeader status={automatic ? '挂机' : '只读'}>
           {automatic && (
             <Button danger size="small" loading={stopping} icon={<Stop size={11} weight="fill" />}
               onClick={stop}>
               {stopping ? '停止中' : '停止'}
             </Button>
           )}
-        </header>
+        </HudHeader>
         {error && <div role="alert">{error}</div>}
-        <div className="hud-meta">
-          <span>{deck}</span>{turn ? <span>·T{turn}</span> : null}
-          <span>{phase}</span>
-        </div>
-        <section>
-          <h2>
-            <Sparkle weight="fill" size={14} />{standby ? '当前状态' : '推荐'}
-            {!standby && (
-              <small>胜率 <b>{plan.winProb == null ? '—' : plan.winProb.toFixed(1) + '%'}</b></small>
-            )}
-          </h2>
-          <div className="hud-advice">
-            <strong className={isLongAdvice ? 'long' : ''}>
-              {adviceLines.join('\n')}
-            </strong>
-            {!compact && !standby && next.length > 0 && <div className="hud-next"><span>后续</span>{next.slice(0, 3).join(' → ')}</div>}
-          </div>
-        </section>
-        {automatic && !compact && !standby && (
-          <section>
-            <h2><TerminalWindow size={14} />操作日志</h2>
-            {operations.map(({ time, action, result }, index) => (
-              <div key={index} className="hud-row" data-active={result === '执行中'}>
-                <time>{compactTime(time)}</time><span>{action}</span><Result value={result} />
-              </div>
-            ))}
-            {!operations.length && <div className="hud-empty">等待首次操作</div>}
-          </section>
-        )}
+        <HudMeta name={deck} progress={turn ? `T${turn}` : null} phase={phase} />
+        <HudAdvice
+          title={standby ? '当前状态' : '推荐'}
+          text={rawAdvice}
+          metric={!standby && <small>胜率 <b>{plan.winProb == null ? '—' : plan.winProb.toFixed(1) + '%'}</b></small>}
+          detail={!compact && !standby && next.length > 0 && <><span>后续</span>{next.slice(0, 3).join(' → ')}</>}
+        />
+        {automatic && !compact && !standby && <HudOperations rows={operations} />}
         {!compact && (!standby || events.length > 0) && (
-          <section>
-            <h2><FileText size={14} />{standby ? '备战动态' : '对局日志'}</h2>
-            {events.map(({ time, text }, index) => (
-              <div key={index} className="hud-row"><time>{compactTime(time)}</time><span>{text}</span></div>
-            ))}
-            {!events.length && <div className="hud-empty">等待对局事件</div>}
-          </section>
+          <HudEvents
+            title={standby ? '备战动态' : '对局日志'}
+            emptyText="等待对局事件"
+            rows={events}
+          />
         )}
       </aside>
+    </ConfigProvider>
+  );
+}
+
+const MANA_CURVE_BINS = ['0', '1', '2', '3', '4', '5', '6', '7+'] as const;
+
+function formatDelta(val: number | undefined | null): string {
+  const n = Number(val || 0);
+  if (Math.abs(n) < 0.05) return '0.0';
+  return n > 0 ? `+${n.toFixed(1)}` : n.toFixed(1);
+}
+
+function deltaTone(val: number | undefined | null): 'pos' | 'neg' | 'flat' {
+  const n = Number(val || 0);
+  if (n >= 0.05) return 'pos';
+  if (n <= -0.05) return 'neg';
+  return 'flat';
+}
+
+function formatGames(games: number | undefined): string {
+  const n = Number(games || 0);
+  if (n <= 0) return '';
+  if (n >= 10000) return `${(n / 10000).toFixed(1)}万局`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k局`;
+  return `${n}局`;
+}
+
+function HudManaCurve({ curve, total }: { curve: Record<string, number>; total: number }) {
+  const counts = MANA_CURVE_BINS.map((bin) => Number(curve?.[bin] || 0));
+  const maxVal = Math.max(4, ...counts);
+  return (
+    <section className="hud-curve-section">
+      <h2>
+        <span>费用曲线</span>
+        <small><b>{total}</b>/30</small>
+      </h2>
+      <div className="hud-curve-bars" aria-label="当前套牌费用曲线">
+        {MANA_CURVE_BINS.map((bin, idx) => {
+          const count = counts[idx];
+          const pct = count > 0 ? Math.max(14, Math.round((count / maxVal) * 100)) : 0;
+          return (
+            <div key={bin} className="hud-curve-col">
+              <span className="hud-curve-num">{count > 0 ? count : ''}</span>
+              <div className="hud-curve-track">
+                <div className="hud-curve-fill" style={{ height: `${pct}%` }} />
+              </div>
+              <span className="hud-curve-bin">{bin}</span>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function ArenaDraftPanel({ data }: { data: Extract<OverlayData, { kind: 'arena' }> }) {
+  const sidebarRef = useRef<HTMLElement>(null);
+  const { dark, automatic, compact, standby, sidebar, draftLayout } = data;
+  const { stopping, error, stop } = useOverlayStop(data.id, automatic, true);
+
+  useOverlayLayoutSync(sidebarRef, dark, [
+    automatic,
+    compact,
+    stopping,
+    error,
+    sidebar?.left,
+    sidebar?.top,
+    sidebar?.width,
+  ]);
+
+  const isHeroPhase = data.phase === 'HERO_PICK';
+  const isLegendaryPhase = data.phase === 'LEGENDARY_PACKAGE_PICK';
+  const rateLabel = isHeroPhase ? '职业胜率' : '胜率';
+  const recommended = data.cards.find((card) => card.chosen);
+  const runnerUp = [...data.cards]
+    .filter((card) => !card.chosen)
+    .sort((a, b) => b.final_score - a.final_score)[0];
+
+  const badge = !data.active ? '待机' : automatic ? '挂机' : '只读';
+  const advice = standby
+    ? data.entryRequired
+      ? '等待手动入场'
+      : data.active
+        ? data.statusHint || '正在识别炉石竞技场画面…'
+        : data.stopped
+          ? '选牌助手已停止'
+          : '选牌助手未启用'
+    : recommended?.name_zh || '等待下一组选项…';
+
+  const standbyHint = data.entryRequired
+    ? data.active
+      ? data.statusDetail || '请在炉石手动入场，选牌会自动继续。'
+      : '请在炉石入场后开启选牌。'
+    : !data.active
+      ? '在星舵作战中枢开启只读助手或自动选牌。'
+      : '';
+
+  const sidebarStyle: CSSProperties | undefined = sidebar
+    ? {
+        left: sidebar.left,
+        top: sidebar.top,
+        width: sidebar.width,
+        maxHeight: sidebar.maxHeight,
+      }
+    : undefined;
+
+  const hasExactSlots = Boolean(draftLayout?.slotCenters && draftLayout.slotCenters.length === 3);
+
+  return (
+    <ConfigProvider theme={{ algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm }}>
+      <div className="arena-overlay">
+        <aside
+          className="match-hud arena-sidebar"
+          data-compact={compact || undefined}
+          style={sidebarStyle}
+          aria-label="竞技场选牌助手"
+          ref={sidebarRef}
+        >
+          <HudHeader status={badge} idle={!data.active}>
+            {automatic && (
+              <Button danger size="small" loading={stopping} icon={<Stop size={11} weight="fill" />}
+                onClick={stop}>
+                {stopping ? '停止中' : '停止'}
+              </Button>
+            )}
+          </HudHeader>
+          {error && <div role="alert">{error}</div>}
+          <HudMeta
+            name={data.deck}
+            progress={data.draftedCount > 0 ? `${data.draftedCount}/30` : null}
+            phase={data.phaseLabel}
+          />
+          <HudAdvice
+            title={standby ? '当前状态' : '推荐'}
+            text={advice}
+            attention={standby && data.entryRequired}
+            metric={!standby && (
+              <small>
+                {rateLabel} <b>{recommended?.base_winrate == null ? '—' : `${recommended.base_winrate.toFixed(1)}%`}</b>
+              </small>
+            )}
+            detail={!compact && (
+              standby
+                ? standbyHint || undefined
+                : recommended && (
+                    <>
+                      <span>综合</span>
+                      {`${recommended.final_score.toFixed(1)} 分`}
+                      {typeof recommended.base_score === 'number' && !isHeroPhase
+                        ? `（基准 ${recommended.base_score.toFixed(1)}`
+                        : ''}
+                      {!isHeroPhase && !isLegendaryPhase
+                        ? ` · 曲线 ${formatDelta(recommended.curve_delta)}`
+                        : ''}
+                      {recommended.synergy_delta && Math.abs(recommended.synergy_delta) >= 0.05
+                        ? ` · ${isLegendaryPhase ? '组合' : '协同'} ${formatDelta(recommended.synergy_delta)}`
+                        : ''}
+                      {typeof recommended.base_score === 'number' && !isHeroPhase ? '）' : ''}
+                      {runnerUp ? ` · 次选 ${runnerUp.name_zh} (${runnerUp.final_score.toFixed(1)})` : ''}
+                    </>
+                  )
+            )}
+          />
+          {!compact && !standby && data.draftedCount > 0 && (
+            <HudManaCurve curve={data.manaCurve || {}} total={data.draftedCount} />
+          )}
+          {automatic && !compact && (!standby || data.operations.length > 0) && (
+            <HudOperations rows={data.operations} />
+          )}
+          {!compact && (!standby || data.events.length > 0) && (
+            <HudEvents
+              title={standby ? '备战动态' : '选牌日志'}
+              emptyText="等待选牌事件"
+              rows={data.events}
+            />
+          )}
+        </aside>
+        {data.cards.length > 0 && (
+          <aside
+            className={hasExactSlots ? 'arena-draft-hud arena-draft-hud--positioned' : 'arena-draft-hud'}
+            aria-label="竞技场选牌评分"
+            style={{ top: draftLayout?.top ?? data.draftOffset ?? '54%' }}
+          >
+            {data.cards.map((card) => {
+              const slotStyle: CSSProperties = hasExactSlots
+                ? {
+                    left: draftLayout!.slotCenters[card.slot] ?? draftLayout!.slotCenters[0],
+                    width: draftLayout!.plaqueWidth,
+                  }
+                : { gridColumn: card.slot + 1 };
+              const baseScore = typeof card.base_score === 'number' ? card.base_score : card.final_score;
+              const curveDelta = Number(card.curve_delta || 0);
+              const synDelta = Number(card.synergy_delta || 0);
+              const fitNotes = Array.isArray(card.fit_notes) ? card.fit_notes.filter(Boolean) : [];
+              const pkgCards = Array.isArray(card.package_cards) ? card.package_cards : [];
+              const pkgTitle = isLegendaryPhase && pkgCards.length > 0
+                ? `${card.name_zh} +${pkgCards.length}`
+                : card.name_zh;
+              const gamesText = formatGames(card.sample_games);
+
+              return (
+                <section
+                  key={card.slot}
+                  className="arena-plaque"
+                  data-chosen={card.chosen || undefined}
+                  style={slotStyle}
+                  aria-label={card.name_zh + (card.sample_games > 0 ? ` · ${card.sample_games} 局` : '')}
+                >
+                  <div className="arena-plaque-plate">
+                    <span className="plaque-rivet tl" aria-hidden />
+                    <span className="plaque-rivet tr" aria-hidden />
+                    <span className="plaque-rivet bl" aria-hidden />
+                    <span className="plaque-rivet br" aria-hidden />
+                    <strong className="arena-plaque-score">{card.final_score.toFixed(1)}</strong>
+                    {card.chosen && (
+                      <span className="arena-plaque-badge">
+                        <Sparkle size={10} weight="fill" aria-hidden />推荐
+                      </span>
+                    )}
+                  </div>
+                  <div className="arena-plaque-caption">
+                    <div className="arena-plaque-title-row">
+                      <span className="arena-plaque-name" title={pkgTitle}>{pkgTitle}</span>
+                      <span className="arena-plaque-wr">
+                        {card.base_winrate == null
+                          ? '离线估分'
+                          : `${card.base_winrate.toFixed(1)}%`}
+                      </span>
+                    </div>
+                    {isHeroPhase ? (
+                      <div className="arena-plaque-deltas">
+                        {card.class_rank ? (
+                          <span className="plaque-chip tone-gold">第 {card.class_rank}/11 名</span>
+                        ) : (
+                          <span className="plaque-chip tone-flat">职业先验</span>
+                        )}
+                        {gamesText && <span className="plaque-chip tone-flat">{gamesText}</span>}
+                      </div>
+                    ) : (
+                      <div className="arena-plaque-deltas">
+                        <span className="plaque-chip tone-flat">基准 {baseScore.toFixed(1)}</span>
+                        {!isLegendaryPhase && (
+                          <span className={`plaque-chip tone-${deltaTone(curveDelta)}`}>
+                            曲线 {formatDelta(curveDelta)}
+                          </span>
+                        )}
+                        {(isLegendaryPhase || Math.abs(synDelta) >= 0.05) && (
+                          <span className={`plaque-chip tone-${deltaTone(synDelta)}`}>
+                            {isLegendaryPhase ? '组合' : '协同'} {formatDelta(synDelta)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {isLegendaryPhase && pkgCards.length > 0 && (
+                      <div className="arena-plaque-subline">
+                        配套：{pkgCards.map((p) => p.name_zh).join(' · ')}
+                      </div>
+                    )}
+                    {!isHeroPhase && !isLegendaryPhase && fitNotes.length > 0 && (
+                      <div className="arena-plaque-subline">
+                        {fitNotes.slice(0, 2).join(' · ')}
+                      </div>
+                    )}
+                  </div>
+                </section>
+              );
+            })}
+          </aside>
+        )}
+      </div>
     </ConfigProvider>
   );
 }
@@ -138,5 +476,6 @@ function MatchPanel({ data }: { data: OverlayData }) {
 export function MatchOverlay() {
   const [data, setData] = useState<OverlayData | null>(null);
   useEffect(() => window.hsDesktop?.onOverlay?.(setData), []);
-  return data ? <MatchPanel key={data.id} data={data} /> : null;
+  if (!data) return null;
+  return data.kind === 'arena' ? <ArenaDraftPanel data={data} /> : <MatchPanel key={data.id} data={data} />;
 }

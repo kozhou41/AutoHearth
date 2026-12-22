@@ -12,11 +12,38 @@ index e79c555c4edf9892362f17c4886fbdea554fc719..a79a636de58f2a6395c17383e5a1a511
                  defines.UNPACK_DIR_NAME = unpackDirName || (await (0, builder_util_1.executeAppBuilder)(["ksuid"]));
              }
              if (splashImage != null) {
+diff --git a/templates/nsis/include/extractAppPackage.nsh b/templates/nsis/include/extractAppPackage.nsh
+index f5470bf52e923dc47266cea4684c76ef78ced451..70a249c5250dc191616fbecceec8b56a8752bd89 100644
+--- a/templates/nsis/include/extractAppPackage.nsh
++++ b/templates/nsis/include/extractAppPackage.nsh
+@@ -85,10 +85,21 @@
+       MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)$\n$R0"
+       Quit
+   !else
+-    !insertmacro extractUsing7za "$PLUGINSDIR\app-$packageArch.7z"
++    !ifdef PORTABLE_DIRECT_EXTRACT
++      !insertmacro extractDirect7za "$PLUGINSDIR\app-$packageArch.7z"
++    !else
++      !insertmacro extractUsing7za "$PLUGINSDIR\app-$packageArch.7z"
++    !endif
+   !endif
+ !macroend
+ 
++!macro extractDirect7za FILE
++  ClearErrors
++  SetOutPath "$INSTDIR"
++  Nsis7z::ExtractWithDetails "${FILE}" "$(portableUnpackingProgress) %s"
++  Delete "${FILE}"
++!macroend
++
+ !macro extractUsing7za FILE
+   Push $OUTDIR
+   CreateDirectory "$PLUGINSDIR\7z-out"
 diff --git a/templates/nsis/messages.yml b/templates/nsis/messages.yml
-index a1c2847fa48d79f835b30b48e999ccaf3c818657..adb3ea83099d96cf60f1d22fe1a239f63d7d6d5b 100644
+index a1c2847fa48d79f835b30b48e999ccaf3c818657..f57fb5524eebea277a53bb102e59f1e615f066cf 100644
 --- a/templates/nsis/messages.yml
 +++ b/templates/nsis/messages.yml
-@@ -235,3 +235,16 @@ uninstallFailed:
+@@ -235,3 +235,20 @@ uninstallFailed:
    sv: Det gick inte att avinstallera gamla programfiler. Försök att köra installationsprogrammet igen.
    uk: Не вдалось видалити старі файли застосунку. Будь ласка, спробуйте запустити встановлювач знов.
    zh_TW: 無法俺安裝舊的應用程式檔案。 請嘗試再次執行安裝程式。
@@ -26,18 +53,25 @@ index a1c2847fa48d79f835b30b48e999ccaf3c818657..adb3ea83099d96cf60f1d22fe1a239f6
 +  zh_CN: 正在解包便携版
 +  zh_TW: 正在解壓縮可攜版
 +portableUnpackingDescription:
-+  en: HearthStoneHelm will start when unpacking is complete.
-+  zh_CN: 解包完成后，炉石星舵将自动启动。
-+  zh_TW: 解壓縮完成後，爐石星舵將自動啟動。
++  en: First launch or update unpacks once; subsequent launches start instantly.
++  zh_CN: 首次启动或版本更新仅需解包一次，后续启动将直接秒开。
++  zh_TW: 首次啟動或版本更新僅需解壓縮一次，後續啟動將直接開啟。
++portableUnpackingProgress:
++  en: Extracting runtime files
++  zh_CN: 正在解包运行组件
++  zh_TW: 正在解壓縮執行元件
 +portableLaunchFailed:
-+  en: HearthStoneHelm could not start. Check the free space in your temporary folder and try again.
-+  zh_CN: 无法启动炉石星舵。请检查临时目录的可用空间，然后重试。
-+  zh_TW: 無法啟動爐石星舵。請檢查暫存資料夾的可用空間，然後再試一次。
++  en: HearthStoneHelm could not start. Check the free space on your system drive and try again.
++  zh_CN: 无法启动炉石星舵。请检查系统盘或临时目录的可用空间，然后重试。
++  zh_TW: 無法啟動爐石星舵。請檢查系統磁碟或暫存資料夾的可用空間，然後再試一次。
 diff --git a/templates/nsis/portable.nsi b/templates/nsis/portable.nsi
-index e5436bb0f810058b52e15ce65b3d256f86dabc6f..fdac54436d633eeb38f6802189419e64df460d4b 100644
+index e5436bb0f810058b52e15ce65b3d256f86dabc6f..008adecb7f065848300e41ef8807f962b4134042 100644
 --- a/templates/nsis/portable.nsi
 +++ b/templates/nsis/portable.nsi
-@@ -3,27 +3,31 @@
+@@ -1,78 +1,158 @@
++!define PORTABLE_DIRECT_EXTRACT
+ !include "common.nsh"
+ !include "extractAppPackage.nsh"
  
  # https://github.com/electron-userland/electron-builder/issues/3972#issuecomment-505171582
  CRCCheck off
@@ -45,10 +79,11 @@ index e5436bb0f810058b52e15ce65b3d256f86dabc6f..fdac54436d633eeb38f6802189419e64
  AutoCloseWindow True
  RequestExecutionLevel ${REQUEST_EXECUTION_LEVEL}
  
--Function .onInit
--  !ifndef SPLASH_IMAGE
--    SetSilent silent
--  !endif
++Var /GLOBAL portableExpectedHash
++Var /GLOBAL portableCacheDir
++Var /GLOBAL portableCacheHit
++Var /GLOBAL keepPortableCache
++
 +!ifndef SPLASH_IMAGE
 +  # The native progress page is visible before the embedded archive is unpacked.
 +  !include "MUI2.nsh"
@@ -58,11 +93,61 @@ index e5436bb0f810058b52e15ce65b3d256f86dabc6f..fdac54436d633eeb38f6802189419e64
 +  !insertmacro MUI_PAGE_INSTFILES
 +  !insertmacro addLangs
 +!endif
++
+ Function .onInit
+-  !ifndef SPLASH_IMAGE
+-    SetSilent silent
++  SetShellVarContext current
++  !insertmacro check64BitAndSetRegView
++  StrCpy $portableExpectedHash ""
++  StrCpy $portableCacheDir ""
++  StrCpy $portableCacheHit "0"
++  StrCpy $keepPortableCache "0"
++
++  !ifdef APP_32_HASH
++    StrCpy $portableExpectedHash "${APP_32_HASH}"
++  !endif
++  !ifdef APP_64_HASH
++    ${If} ${RunningX64}
++    ${OrIf} ${IsNativeARM64}
++      StrCpy $portableExpectedHash "${APP_64_HASH}"
++    ${EndIf}
++  !endif
++  !ifdef APP_ARM64_HASH
++    ${If} ${IsNativeARM64}
++      StrCpy $portableExpectedHash "${APP_ARM64_HASH}"
++    ${EndIf}
+   !endif
  
-+Function .onInit
-   !insertmacro check64BitAndSetRegView
+-  !insertmacro check64BitAndSetRegView
 -FunctionEnd
--
++  !ifdef UNPACK_DIR_NAME
++    ${If} $LOCALAPPDATA != ""
++      StrCpy $portableCacheDir "$LOCALAPPDATA\${UNPACK_DIR_NAME}"
++    ${Else}
++      StrCpy $portableCacheDir "$TEMP\${UNPACK_DIR_NAME}"
++    ${EndIf}
++    StrCpy $INSTDIR "$portableCacheDir"
++    ${If} $portableExpectedHash != ""
++    ${AndIf} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
++    ${AndIf} ${FileExists} "$INSTDIR\resources\app.asar"
++    ${AndIf} ${FileExists} "$INSTDIR\.portable-ready"
++      ClearErrors
++      FileOpen $0 "$INSTDIR\.portable-ready" r
++      ${IfNot} ${Errors}
++        FileRead $0 $1
++        FileClose $0
++        ${If} $1 == $portableExpectedHash
++          StrCpy $portableCacheHit "1"
++          StrCpy $keepPortableCache "1"
++          !ifndef SPLASH_IMAGE
++            SetSilent silent
++          !endif
++        ${EndIf}
++      ${EndIf}
++    ${EndIf}
++  !endif
+ 
 -Function .onGUIInit
    InitPluginsDir
 +FunctionEnd
@@ -80,7 +165,111 @@ index e5436bb0f810058b52e15ce65b3d256f86dabc6f..fdac54436d633eeb38f6802189419e64
  
  Section
    !ifdef SPLASH_IMAGE
-@@ -81,9 +85,16 @@ Section
+     HideWindow
+   !endif
+ 
+-  StrCpy $INSTDIR "$PLUGINSDIR\app"
+-  !ifdef UNPACK_DIR_NAME
+-    StrCpy $INSTDIR "$TEMP\${UNPACK_DIR_NAME}"
+-  !endif
++  ${If} $portableCacheHit == "0"
++    StrCpy $INSTDIR "$PLUGINSDIR\app"
++    StrCpy $keepPortableCache "0"
++    ${If} $portableCacheDir != ""
++      StrCpy $INSTDIR "$portableCacheDir"
++      Delete "$INSTDIR\.portable-ready"
++      RMDir /r "$INSTDIR"
++      ${If} ${FileExists} "$INSTDIR\*.*"
++        StrCpy $INSTDIR "$PLUGINSDIR\app"
++        StrCpy $keepPortableCache "0"
++      ${Else}
++        StrCpy $keepPortableCache "1"
++      ${EndIf}
++    ${EndIf}
+ 
+-  RMDir /r $INSTDIR
+-  SetOutPath $INSTDIR
++    CreateDirectory "$INSTDIR"
++    SetOutPath "$INSTDIR"
+ 
+-  !ifdef APP_DIR_64
+-    !ifdef APP_DIR_ARM64
+-      !ifdef APP_DIR_32
+-        ${if} ${IsNativeARM64}
+-          File /r "${APP_DIR_ARM64}\*.*"
+-        ${elseif} ${RunningX64}
+-          File /r "${APP_DIR_64}\*.*"
+-        ${else}
+-          File /r "${APP_DIR_32}\*.*"
+-        ${endIf}
++    !ifdef APP_DIR_64
++      !ifdef APP_DIR_ARM64
++        !ifdef APP_DIR_32
++          ${if} ${IsNativeARM64}
++            File /r "${APP_DIR_ARM64}\*.*"
++          ${elseif} ${RunningX64}
++            File /r "${APP_DIR_64}\*.*"
++          ${else}
++            File /r "${APP_DIR_32}\*.*"
++          ${endIf}
++        !else
++          ${if} ${IsNativeARM64}
++            File /r "${APP_DIR_ARM64}\*.*"
++          ${else}
++            File /r "${APP_DIR_64}\*.*"
++          {endIf}
++        !endif
+       !else
+-        ${if} ${IsNativeARM64}
+-          File /r "${APP_DIR_ARM64}\*.*"
+-        ${else}
++        !ifdef APP_DIR_32
++          ${if} ${RunningX64}
++            File /r "${APP_DIR_64}\*.*"
++          ${else}
++            File /r "${APP_DIR_32}\*.*"
++          ${endIf}
++        !else
+           File /r "${APP_DIR_64}\*.*"
+-        {endIf}
++        !endif
+       !endif
+     !else
+       !ifdef APP_DIR_32
+-        ${if} ${RunningX64}
+-          File /r "${APP_DIR_64}\*.*"
+-        ${else}
+-          File /r "${APP_DIR_32}\*.*"
+-        ${endIf}
++        File /r "${APP_DIR_32}\*.*"
+       !else
+-        File /r "${APP_DIR_64}\*.*"
++        !insertmacro extractEmbeddedAppPackage
+       !endif
+     !endif
+-  !else
+-    !ifdef APP_DIR_32
+-      File /r "${APP_DIR_32}\*.*"
+-    !else
+-      !insertmacro extractEmbeddedAppPackage
+-    !endif
+-  !endif
++
++    ${If} $keepPortableCache == "1"
++    ${AndIf} $portableExpectedHash != ""
++    ${AndIf} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
++      ClearErrors
++      FileOpen $0 "$INSTDIR\.portable-ready" w
++      ${IfNot} ${Errors}
++        FileWrite $0 "$portableExpectedHash"
++        FileClose $0
++      ${EndIf}
++    ${EndIf}
++  ${EndIf}
+ 
+   System::Call 'Kernel32::SetEnvironmentVariable(t, t)i ("PORTABLE_EXECUTABLE_DIR", "$EXEDIR").r0'
+   System::Call 'Kernel32::SetEnvironmentVariable(t, t)i ("PORTABLE_EXECUTABLE_FILE", "$EXEPATH").r0'
+@@ -81,11 +161,23 @@ Section
  
    !ifdef SPLASH_IMAGE
      BgImage::Destroy
@@ -92,9 +281,17 @@ index e5436bb0f810058b52e15ce65b3d256f86dabc6f..fdac54436d633eeb38f6802189419e64
 +  ClearErrors
 +  ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" $R0' $0
 +  ${If} ${Errors}
++    ${If} $keepPortableCache == "1"
++      Delete "$INSTDIR\.portable-ready"
++    ${EndIf}
 +    MessageBox MB_OK|MB_ICONEXCLAMATION "$(portableLaunchFailed)" /SD IDOK
 +    StrCpy $0 1
 +  ${EndIf}
    SetErrorLevel $0
  
    SetOutPath $EXEDIR
+-	RMDir /r $INSTDIR
++  ${If} $keepPortableCache != "1"
++    RMDir /r $INSTDIR
++  ${EndIf}
+ SectionEnd

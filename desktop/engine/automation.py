@@ -15,7 +15,7 @@ from hshelm_operator.perception import config as cfg_mod
 from hshelm_operator.perception import hs_logging
 from hshelm_operator.telemetry import battle_record
 
-from . import resident, settings, state
+from . import arena, resident, settings, state
 
 AUTOMATION_STOP_TIMEOUT = 15.0
 RESTART_MAIN_MENU_TIMEOUT_SECONDS = 180.0
@@ -64,6 +64,8 @@ def api_advisor(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
             return {"ok": False, "error": "缺少推荐开关"}
         if state.CTRL.advisor is not None:
             return {"ok": True, "message": "只读推荐已开启"}
+        if arena.is_arena_busy():
+            return {"ok": False, "error": "请先停止竞技场挂机或选牌助手，再打开天梯只读推荐。"}
         if state.CTRL.automation_thread is not None or state.CTRL.starting:
             return {"ok": False, "error": "请先停止挂机，再打开推荐。"}
         if (
@@ -114,6 +116,21 @@ def _reset_score(fsm) -> None:
 
 
 def start_automation(reset_stats: bool = True) -> tuple[bool, str]:
+    """Reserve the ladder for direct callers, including the legacy scheduler."""
+    with state.CTRL.lock:
+        if arena.is_arena_busy():
+            return False, "竞技场任务正在运行中。"
+        if state.CTRL.starting or state.CTRL.automation_thread is not None:
+            return False, "天梯自动化已启动。"
+        state.CTRL.starting = True
+    try:
+        return _start_reserved_automation(reset_stats)
+    finally:
+        with state.CTRL.lock:
+            state.CTRL.starting = False
+
+
+def _start_reserved_automation(reset_stats: bool) -> tuple[bool, str]:
     if state.CTRL.advisor is not None:
         return False, state.CLOSE_ADVISOR_ERROR
     if cfg_mod.uses_box_ai():
@@ -280,6 +297,8 @@ def api_start(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     keep_score = bool(body.get("keep_score"))
     keep_schedule = bool(body.get("keep_schedule"))
     with state.CTRL.lock:
+        if arena.is_arena_busy():
+            return {"ok": False, "error": "请先停止竞技场挂机或选牌助手，再启动天梯挂机。"}
         if state.CTRL.advisor is not None:
             return {"ok": False, "error": state.CLOSE_ADVISOR_ERROR}
         if state.CTRL.automation_thread is not None:
@@ -342,7 +361,7 @@ def api_start(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
 
     def _boot() -> None:
         try:
-            ok, msg = start_automation(reset_stats=not keep_score)
+            ok, msg = _start_reserved_automation(reset_stats=not keep_score)
             if not ok:
                 with state.CTRL.lock:
                     state.CTRL.last_error = msg
@@ -453,11 +472,17 @@ def api_cancel(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
 
     cancelled: list[str] = []
     notes: list[str] = []
+    arena_cancelled = arena.cancel_arena_if_running(reason="user_cancel")
+    if arena_cancelled:
+        cancelled.append(arena_cancelled)
+    source = str((body or {}).get("source") or "")
+    if source == "hotkey":
+        with state.CTRL.lock:
+            state.CTRL.schedule = {"start": None, "end": None}
     if state.CTRL.advisor is not None:
         api_advisor({"enabled": False})
         cancelled.append("只读推荐")
     resident.request_pause(str(state.CTRL.stopped_by or "user_cancel"))
-    source = str((body or {}).get("source") or "")
     resident.record_manual_stop(f"{state.STOP_HOTKEY_DISPLAY} 急停" if source == "hotkey" else "用户急停/取消")
     with state.ENTER_LOCK:
         entering = bool(state.ENTER_STATE.get("running"))
@@ -498,7 +523,7 @@ def api_cancel(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     if not cancelled:
         message = "当前没有正在跑的动作，无需取消。"
     else:
-        message = "已取消：" + "、".join(cancelled) + "；正在点的动作会在 0.5 秒内停手，之后不再点任何坐标"
+        message = "已发送停止指令：" + "、".join(cancelled)
         if notes:
             message += "（" + "；".join(notes) + "）"
     if source == "hotkey":
@@ -554,15 +579,13 @@ def remove_hotkey() -> None:
 
 def on_ctrl_q() -> None:
     try:
-        with state.CTRL.lock:
-            state.CTRL.schedule = {"start": None, "end": None}
-        state.persist_schedule(None, None)
-    except Exception:
-        pass
-    try:
         api_cancel({"source": "hotkey"})
     except Exception as exc:
         state.log("ERROR", f"{state.STOP_HOTKEY_DISPLAY} 取消失败：{exc}")
+    try:
+        state.persist_schedule(None, None)
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------- Manual Actions & Hearthstone Restart
@@ -599,6 +622,10 @@ def focus_hearthstone_if_present() -> bool:
         return False
 
 
+def manual_input_busy() -> bool:
+    return _MODE_CLICK_LOCK.locked() or _MANUAL_CONCEDE_LOCK.locked()
+
+
 def mode_click_inner(mode: str) -> dict[str, Any]:
     from hshelm_operator.actuator import click_driver
 
@@ -609,11 +636,15 @@ def mode_click_inner(mode: str) -> dict[str, Any]:
     with state.ENTER_LOCK:
         if state.ENTER_STATE["running"]:
             return {"ok": False, "error": "「进入对战」正在跑，等它结束再切模式。"}
-    points = cfg_mod.load_mode_click_points()
+    with state.CTRL.lock:
+        if arena.is_arena_busy() or not _MODE_CLICK_LOCK.acquire(blocking=False):
+            return {"ok": False, "error": "竞技场或模式切换任务正在运行中。"}
     try:
-        click_driver.click_mode_option(mode, points=points)
+        click_driver.click_mode_option(mode, points=cfg_mod.load_mode_click_points())
     except Exception as exc:
         return {"ok": False, "error": f"切换模式失败：{exc}"}
+    finally:
+        _MODE_CLICK_LOCK.release()
     message = f"已点击切换到 {mode}"
     state.log("SYS", message)
     return {"ok": True, "mode": mode, "message": message}
@@ -628,8 +659,11 @@ def api_concede_now(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
             return {"ok": False, "error": "「进入对战」正在跑，等它结束再投降。"}
     from hshelm_operator.actuator import click_driver
 
-    if not _MANUAL_CONCEDE_LOCK.acquire(blocking=False):
-        return {"ok": False, "error": "上一次投降点击还没完成，请稍候。"}
+    with state.CTRL.lock:
+        if arena.is_arena_busy():
+            return {"ok": False, "error": "请先停止竞技场任务。"}
+        if not _MANUAL_CONCEDE_LOCK.acquire(blocking=False):
+            return {"ok": False, "error": "上一次投降点击还没完成，请稍候。"}
     try:
         with click_driver.hearthstone_action_session():
             click_driver.click_setting()
@@ -659,7 +693,6 @@ def api_enter_battle(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         return {"ok": False, "error": guard}
     if state.CTRL.automation_thread is not None or state.CTRL.starting:
         return {"ok": False, "error": "自动化已经在运行中；它会自己进对战，不需要手动进。"}
-    battle_entry.clear_cancel()
     raw_index = body.get("deck_index")
     deck_index = None
     if raw_index not in ("", None):
@@ -677,9 +710,12 @@ def api_enter_battle(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     if interval <= 0 or timeout <= 0:
         return {"ok": False, "error": "interval / timeout 必须大于 0"}
     click_start = bool(body.get("click_start"))
-    with state.ENTER_LOCK:
+    with state.CTRL.lock, state.ENTER_LOCK:
+        if arena.is_arena_busy():
+            return {"ok": False, "error": "请先停止竞技场任务。"}
         if state.ENTER_STATE["running"]:
             return {"ok": False, "error": "上一次「进入对战」还没结束，请稍候。"}
+        battle_entry.clear_cancel()
         state.ENTER_STATE.update(
             {
                 "running": True,
@@ -880,7 +916,9 @@ def api_restart_hearthstone(body: Optional[dict[str, Any]] = None) -> dict[str, 
         return {"ok": False, "error": f"重启炉石不可用：{exc}"}
     if not info.get("ok"):
         return {"ok": False, "error": info.get("error")}
-    with state.RESTART_LOCK:
+    with state.CTRL.lock, state.RESTART_LOCK:
+        if arena.is_arena_busy():
+            return {"ok": False, "error": "请先停止竞技场任务。"}
         if state.RESTART_STATE["running"]:
             return {"ok": False, "error": "上一次重启炉石还没结束，请稍候。"}
         state.restart_begin("manual")
